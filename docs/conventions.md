@@ -1,0 +1,68 @@
+# Conventions
+
+## Names
+
+- Lowercase, digits and hyphens only: `pdf-tools`, `release-notes`.
+- A name must be unique across its own folder type. Skills are folders, agents are files,
+  MCP servers are folders, plugins are folders.
+- Prefix with `_` for anything that is not a real asset (`_template`). The checker skips
+  those names and `link.mjs` never links them.
+
+## Descriptions
+
+`description` is the routing signal — the harness reads it to decide whether to load the
+skill or delegate to the agent. Write it as one sentence that names the trigger:
+
+> Use when reviewing a diff for security problems before merging.
+
+Not:
+
+> Security stuff.
+
+## Frontmatter
+
+Skills (`skills/<name>/SKILL.md`):
+
+```yaml
+---
+name: <folder name>
+description: Use when …
+---
+```
+
+Agents (`agents/<name>.md`):
+
+```yaml
+---
+name: <file name without .md>
+description: Use when …
+tools: Read, Grep, Glob, Bash   # optional allowlist
+model: inherit                  # optional
+---
+```
+
+MCP servers have no frontmatter; identity comes from `package.json` (`name`,
+`version`) and the exported server name in `src/index.ts`.
+
+Plugins (`plugins/<name>/plugin.json`) carry `name`, `version`, `description`, plus
+lists of the skills, agents and MCP servers they bundle, using repo-relative paths.
+
+## Versioning
+
+- `plugin.json` and MCP `package.json` use semver. Bump when the tool's behaviour or
+  inputs change, not for doc edits.
+- Everything else is versioned by git.
+
+## Content layout
+
+- `SKILL.md` stays short. Long reference material goes in `skills/<name>/references/`,
+  runnable helpers in `skills/<name>/scripts/`.
+- Scripts inside an asset take paths relative to the asset folder and should not assume
+  the repo root or an absolute machine path.
+- Never commit real API keys, tokens or machine-specific absolute paths. Local overrides
+  belong in `*.local.json`, which git ignores.
+
+## INDEX.md
+
+Every skill, agent, MCP server and plugin gets a row in `INDEX.md`. `scripts/check.mjs`
+reports anything missing; `scripts/new.mjs` adds the row for you.

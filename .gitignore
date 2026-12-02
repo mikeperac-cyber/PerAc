@@ -1,0 +1,20 @@
+# dependencies and build output
+node_modules/
+dist/
+*.tsbuildinfo
+
+# local-only config: machine paths, API keys, harness overrides
+*.local.json
+.env
+.env.*
+!.env.example
+
+# Freebuff Desktop workspace metadata (contains this folder's project id)
+.freebuff/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+.vscode/
