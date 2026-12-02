@@ -52,3 +52,56 @@ confirming it contains no local edits.
 `harness/codex/AGENTS.md` is a sample project-instruction file that points Codex at this
 repo's skills and agents. Copy it to the root of whatever project you are working in, or
 keep it in the repo and reference it.
+
+## Profiles
+
+Linking everything into `~/.claude` means every skill loads in every session. A profile named
+in `profiles/<name>.json` limits what gets linked:
+
+```bash
+node scripts/link.mjs --profile web --dest .claude --apply
+```
+
+Use a project-local `.claude/` for work that only applies to one repo; use `~/.claude` for
+the assets you want everywhere. A profile is the answer to "which assets does this kind of
+project actually need", so add one per kind of work rather than one per project.
+
+## Import
+
+To adopt what already lives in `~/.claude`, run a dry run first:
+
+```bash
+node scripts/link.mjs --import              # show what would move
+node scripts/link.mjs --import --apply      # copy in, then link back
+```
+
+Originals are moved to `~/.claude/.perac-backup/<timestamp>/`, so the change is
+reversible; anything already inside the repo or conflicting with an existing asset is
+skipped and reported.
+
+## Doctor
+
+`node scripts/doctor.mjs` verifies the wiring, not the content: dangling links, links
+pointing outside the repo, copies that drifted (Windows falls back to a copy when a symlink
+is unavailable), and entries in the harness that the repo does not know about. Run it after
+moving the repo or pulling changes. Foreign entries are summarised; `--verbose` lists them,
+and `--import` adopts them into the repo.
+
+## Canonical settings
+
+`harness/claude/settings.json` and `hooks.example.json` are the canonical config. Merge them
+into the live file additively (your local keys are kept, canonical keys win):
+
+```bash
+node scripts/harness.mjs diff claude           # what differs
+node scripts/harness.mjs apply claude          # dry run
+node scripts/harness.mjs apply claude --apply  # write, with a timestamped .bak
+node scripts/harness.mjs apply codex --dest ./AGENTS.md --apply
+```
+
+## MCP servers
+
+`node scripts/mcp-test.mjs` starts each server in `mcp/`, does the initialize/tools/list
+handshake, and reports the tools it exposes — a server that fails to start otherwise only
+shows up as a broken tool mid-task. Build first (`cd mcp/<name> && bun run build`), then
+write a config with `node scripts/mcp-test.mjs --write .mcp.json`.

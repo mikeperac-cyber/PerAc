@@ -136,6 +136,45 @@ for (const name of list("plugins", "dir").filter(isAsset)) {
   }
 }
 
+// profiles/<name>.json — every listed name must resolve ("*" means everything).
+const assetExists = (type, name) => {
+  if (type === "skills") return fs.existsSync(path.join(root, "skills", name, "SKILL.md"));
+  if (type === "agents") return fs.existsSync(path.join(root, "agents", `${name}.md`));
+  if (type === "mcp") return fs.existsSync(path.join(root, "mcp", name, "package.json"));
+  return false;
+};
+
+for (const file of list("profiles", "file").filter((f) => f.endsWith(".json") && isAsset(f))) {
+  const full = path.join(root, "profiles", file);
+  catalogue.push(`profiles/${file}`);
+  let profile;
+  try {
+    profile = JSON.parse(fs.readFileSync(full, "utf8"));
+  } catch (error) {
+    problems.push(`profiles/${file}: invalid JSON (${error.message})`);
+    continue;
+  }
+  if (!profile.description) warnings.push(`profiles/${file}: a description helps pick between profiles`);
+  for (const key of ["skills", "agents", "mcp"]) {
+    for (const name of profile[key] ?? []) {
+      if (name === "*") continue;
+      if (!assetExists(key, name)) problems.push(`profiles/${file}: ${key} entry "${name}" does not exist`);
+    }
+  }
+}
+
+// evals/tasks/<name>.md — the asset must exist and both sections must be present.
+for (const file of list(path.join("evals", "tasks"), "file").filter((f) => f.endsWith(".md") && isAsset(f))) {
+  const full = path.join(root, "evals", "tasks", file);
+  catalogue.push(`evals/tasks/${file}`);
+  const text = fs.readFileSync(full, "utf8");
+  const [type, asset] = String(frontmatter(full)?.asset ?? "").split("/");
+  if (!asset) problems.push(`evals/tasks/${file}: frontmatter needs "asset: skills/<name>"`);
+  else if (!assetExists(type, asset)) problems.push(`evals/tasks/${file}: unknown asset "${type}/${asset}"`);
+  if (!/^## Prompt\s*$/m.test(text)) problems.push(`evals/tasks/${file}: missing "## Prompt" section`);
+  if (!/^## Pass criteria\s*$/m.test(text)) problems.push(`evals/tasks/${file}: missing "## Pass criteria" section`);
+}
+
 // Secrets and local-only files.
 const SECRET = /(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|xox[baprs]-[A-Za-z0-9-]{10,})/;
 const SKIP_DIRS = new Set(["node_modules", "dist", ".git", ".freebuff", "references"]);

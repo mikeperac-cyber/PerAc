@@ -12,9 +12,11 @@ harness config that loads them. This repo is the single source of truth; harness
 | `agents/`   | `<name>.md` — sub-agent definitions with frontmatter                      |
 | `mcp/`      | One folder per MCP server (TypeScript, stdio)                             |
 | `plugins/`  | Bundles that group skills + agents + MCP servers under one name           |
+| `profiles/` | Named subsets of the workspace, one per kind of project                  |
 | `harness/`  | Per-harness settings, hooks and instruction files                         |
+| `evals/`    | Tasks + results for checking that an asset actually helps                 |
 | `docs/`     | Conventions and setup notes                                               |
-| `scripts/`  | `new.mjs` (scaffold), `link.mjs` (wire into harnesses), `check.mjs` (lint) |
+| `scripts/`  | Scaffold, link, check, doctor, harness merge, MCP test, usage, evals       |
 | `INDEX.md`  | Flat catalogue of everything in the repo                                  |
 
 ## Quick start
@@ -26,6 +28,13 @@ node scripts/new.mjs mcp my-server
 node scripts/check.mjs                 # validate the tree
 node scripts/link.mjs                  # dry run: what would be linked where
 node scripts/link.mjs --apply          # create the links
+node scripts/doctor.mjs                # check the links are healthy            
+node scripts/link.mjs --import         # dry run: adopt existing ~/.claude assets
+node scripts/link.mjs --profile web     # link only what a profile lists         
+node scripts/harness.mjs diff claude    # what differs from the canonical config  
+node scripts/mcp-test.mjs              # handshake each MCP server              
+node scripts/usage.mjs                 # which assets the logs actually mention  
+node scripts/evals.mjs                 # list + validate eval tasks              
 ```
 
 ## Adding something
@@ -35,10 +44,12 @@ node scripts/link.mjs --apply          # create the links
 2. Edit the content. Keep `description` in the frontmatter specific: it is what the
    harness matches on when deciding whether to load the skill or delegate to the agent.
 3. Run `node scripts/check.mjs`.
-4. Commit.
+4. If you changed a skill, run its eval: `node scripts/evals.mjs sheet <task>`.
+5. Commit.
 
 Anything starting with `_` (such as `skills/_template/`) is skipped by the checker and
 is not linked into a harness.
 
 See [docs/conventions.md](docs/conventions.md) for naming and frontmatter rules, and
-[docs/harness-setup.md](docs/harness-setup.md) for the linking flow.
+[docs/harness-setup.md](docs/harness-setup.md) for the linking, profile and merge flow, and
+[evals/README.md](evals/README.md) for how an asset proves it helps.

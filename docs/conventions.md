@@ -66,3 +66,14 @@ lists of the skills, agents and MCP servers they bundle, using repo-relative pat
 
 Every skill, agent, MCP server and plugin gets a row in `INDEX.md`. `scripts/check.mjs`
 reports anything missing; `scripts/new.mjs` adds the row for you.
+
+## Profiles and evals
+
+- `profiles/<name>.json` lists the names of skills, agents and MCP servers one kind of
+  project should load; `"*"` means everything. A name that does not exist is a problem,
+  not a silent no-op.
+- `evals/tasks/<name>.md` names one asset in its `asset:` frontmatter, and needs a
+  `## Prompt` and a `## Pass criteria` section. Criteria are observable, and one task
+  tests one asset.
+- A skill change should come with an eval result, not just a diff: add or rerun
+  `node scripts/evals.mjs sheet <task>` and record it in `evals/results/`.

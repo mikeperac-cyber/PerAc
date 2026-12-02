@@ -14,6 +14,7 @@ jobs:
         with:
           node-version: 22
       - run: node scripts/check.mjs
+      - run: node scripts/evals.mjs --check
 
   mcp-template:
     name: typecheck mcp template
@@ -28,3 +29,6 @@ jobs:
           bun-version: latest
       - run: bun install --frozen-lockfile
       - run: bunx tsc --noEmit
+      - run: bun run build
+      - run: node scripts/mcp-test.mjs _template
+        working-directory: .

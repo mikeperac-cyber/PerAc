@@ -1,0 +1,6 @@
+{
+  "description": "Everything in the workspace. The default for a general-purpose machine.",
+  "skills": ["*"],
+  "agents": ["*"],
+  "mcp": ["*"]
+}
