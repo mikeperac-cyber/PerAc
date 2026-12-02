@@ -9,15 +9,23 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { root, readJson, mcps } from "./lib/workspace.mjs";
+import { parseOrExit } from "./lib/cli.mjs";
 
-const args = process.argv.slice(2);
-const value = (flag, fallback) => {
-  const i = args.indexOf(flag);
-  return i === -1 ? fallback : args[i + 1];
+const SPEC = {
+  name: "scripts/mcp-test.mjs",
+  summary: "Handshake every MCP server in mcp/ and report its tools.",
+  options: {
+    timeout: { label: "<ms>", default: "15000" },
+    write: { label: "<file>" },
+  },
+  names: ["server"],
+  variadic: true,
 };
-const timeoutMs = Number(value("--timeout", "15000"));
-const writeTo = value("--write");
-const requested = args.filter((arg, i) => !arg.startsWith("--") && !(i > 0 && args[i - 1].startsWith("--")));
+
+const args = parseOrExit(process.argv.slice(2), SPEC);
+const timeoutMs = Number(args.options.timeout);
+const writeTo = args.options.write;
+const requested = args.positionals;
 
 const names = requested.length ? requested : mcps();
 if (names.length === 0) {

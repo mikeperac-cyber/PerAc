@@ -7,28 +7,32 @@
 //   node scripts/harness.mjs apply claude --apply   # write, keeping a backup
 //   node scripts/harness.mjs apply codex --dest ./AGENTS.md --apply
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { root, readJson } from "./lib/workspace.mjs";
+import { target } from "./lib/harness-target.mjs";
+import { parseOrExit } from "./lib/cli.mjs";
 
-const flags = process.argv.slice(2);
-const positionals = flags.filter((arg, i) => !arg.startsWith("--") && !(i > 0 && flags[i - 1].startsWith("--")));
-const command = positionals[0];
-const target = positionals[1] ?? "claude";
-const has = (flag) => flags.includes(flag);
-const value = (flag, fallback) => {
-  const i = flags.indexOf(flag);
-  return i === -1 ? fallback : flags[i + 1];
+const SPEC = {
+  name: "scripts/harness.mjs",
+  summary: "Apply the canonical harness config in this repo to the live harness, additively. Dry run unless --apply.",
+  flags: ["apply", "force"],
+  options: { dest: { label: "<path>" } },
+  names: ["command", "harness"],
+  min: 1,
+  max: 2,
 };
-const apply = has("--apply");
-const force = has("--force");
+
+const args = parseOrExit(process.argv.slice(2), SPEC);
+const [command, targetName = "claude"] = args.positionals;
+const apply = args.flags.apply;
+const force = args.flags.force;
 
 const fail = (message) => {
   console.error(`error: ${message}`);
   process.exit(1);
 };
 
-const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
 function merge(base, overlay, prefix = "", changes = []) {
   if (!isObject(overlay)) {
@@ -54,7 +58,7 @@ function canonicalClaude() {
 
 function runJson(dest) {
   if (!fs.existsSync(dest) && command === "diff") {
-    console.log(`${dest} does not exist. \`apply ${target}\` would create it from the canonical config.`);
+    console.log(`${dest} does not exist. \`apply ${targetName}\` would create it from the canonical config.`);
   }
   const current = readJson(dest, {});
   const changes = [];
@@ -68,7 +72,7 @@ function runJson(dest) {
   for (const key of changes) console.log(`  ~ ${key}`);
 
   if (command === "diff") {
-    console.log(`\ndry run — run: node scripts/harness.mjs apply ${target} --apply`);
+    console.log(`\ndry run — run: node scripts/harness.mjs apply ${targetName} --apply`);
     return;
   }
   if (!apply) {
@@ -93,7 +97,7 @@ function runCodex(dest) {
 
   if (!fs.existsSync(dest)) {
     if (command === "diff" || !apply) {
-      console.log(`${dest} does not exist — \`apply codex --apply\` would create it from the sample`);
+      console.log(`${dest} does not exist — \`apply ${targetName} --apply\` would create it from the sample`);
       return;
     }
     fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -122,14 +126,23 @@ function runCodex(dest) {
   console.log(`replaced ${dest} (backup: ${dest}.bak-${stamp})`);
 }
 
-if (!command || !["diff", "apply"].includes(command)) {
-  fail("usage: node scripts/harness.mjs <diff|apply> [claude|codex] [--apply] [--dest <path>]");
+if (!["diff", "apply"].includes(command)) {
+  fail(`unknown command "${command}" — expected diff or apply`);
 }
 
-if (target === "claude") {
-  runJson(path.resolve(value("--dest", path.join(os.homedir(), ".claude", "settings.json"))));
-} else if (target === "codex") {
-  runCodex(path.resolve(value("--dest", path.join(process.cwd(), "AGENTS.md"))));
+let harness;
+try {
+  harness = target(targetName);
+} catch (error) {
+  fail(error.message);
+}
+
+// The target map knows where each harness keeps its config; --dest overrides it.
+const override = args.options.dest ? path.resolve(args.options.dest) : null;
+if (harness.settings) {
+  runJson(override ?? harness.settings(harness.root()));
+} else if (harness.instructions) {
+  runCodex(override ?? harness.instructions());
 } else {
-  fail(`unknown harness "${target}" — expected claude or codex`);
+  fail(`${targetName} has no config or instruction file to apply`);
 }

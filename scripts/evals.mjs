@@ -7,16 +7,24 @@
 //   node scripts/evals.mjs sheet <task>     # print how to run one by hand
 import fs from "node:fs";
 import path from "node:path";
-import { root, rel, frontmatter, skills, agents } from "./lib/workspace.mjs";
+import { root, rel, frontmatter } from "./lib/workspace.mjs";
+import { exists } from "./lib/catalog.mjs";
+import { parseOrExit } from "./lib/cli.mjs";
 
-const args = process.argv.slice(2);
-const positionals = args.filter((arg, i) => !arg.startsWith("--") && !(i > 0 && args[i - 1].startsWith("--")));
-const command = positionals[0];
-const wanted = positionals[1];
-const check = args.includes("--check");
+const SPEC = {
+  name: "scripts/evals.mjs",
+  summary: "List, validate and explain eval tasks. Never calls a model.",
+  flags: ["check"],
+  names: ["command", "task"],
+  max: 2,
+};
+
+const args = parseOrExit(process.argv.slice(2), SPEC);
+const [command, wanted] = args.positionals;
+const check = args.flags.check;
 
 const tasksDir = path.join(root, "evals", "tasks");
-const files = fs.existsSync(tasksDir) ? fs.readdirSync(tasksDir).filter((f) => f.endsWith(".md")) : [];
+const files = fs.existsSync(tasksDir) ? fs.readdirSync(tasksDir).filter((file) => file.endsWith(".md")) : [];
 
 const section = (text, heading) => {
   const match = text.match(new RegExp(`^## ${heading}\\s*\\n([\\s\\S]*?)(?=\\n## |$)`, "m"));
@@ -33,11 +41,11 @@ for (const file of files) {
   const prompt = section(text, "Prompt");
   const criteria = section(text, "Pass criteria");
   const [type, asset] = String(meta.asset ?? "").split("/");
+  const singular = type === "skills" ? "skill" : type === "agents" ? "agent" : null;
 
   if (!meta.asset) problems.push(`evals/tasks/${file}: frontmatter needs "asset: skills/<name>" or "agents/<name>"`);
-  else if (type === "skills" && !skills().includes(asset)) problems.push(`evals/tasks/${file}: unknown skill "${asset}"`);
-  else if (type === "agents" && !agents().includes(asset)) problems.push(`evals/tasks/${file}: unknown agent "${asset}"`);
-  else if (type !== "skills" && type !== "agents") problems.push(`evals/tasks/${file}: unknown asset type "${type}"`);
+  else if (!singular) problems.push(`evals/tasks/${file}: unknown asset type "${type}"`);
+  else if (!exists(singular, asset)) problems.push(`evals/tasks/${file}: unknown ${singular} "${asset}"`);
   if (!prompt) problems.push(`evals/tasks/${file}: missing "## Prompt" section`);
   if (!criteria) problems.push(`evals/tasks/${file}: missing "## Pass criteria" section`);
 
@@ -45,9 +53,9 @@ for (const file of files) {
 }
 
 if (command === "sheet" && wanted) {
-  const task = tasks.find((t) => t.name === wanted);
+  const task = tasks.find((entry) => entry.name === wanted);
   if (!task) {
-    console.error(`error: no task "${wanted}"${tasks.length ? ` — available: ${tasks.map((t) => t.name).join(", ")}` : ""}`);
+    console.error(`error: no task "${wanted}"${tasks.length ? ` — available: ${tasks.map((entry) => entry.name).join(", ")}` : ""}`);
     process.exit(1);
   }
   const results = `evals/results/${task.name}-<date>.md`;

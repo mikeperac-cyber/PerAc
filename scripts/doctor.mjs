@@ -3,110 +3,89 @@
 // links, no copies that have silently drifted. Exit 1 on errors.
 //
 //   node scripts/doctor.mjs
+//   node scripts/doctor.mjs --target codex
 //   node scripts/doctor.mjs --dest .claude
-import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { root, rel, inside, skills, agents } from "./lib/workspace.mjs";
+import { root } from "./lib/workspace.mjs";
+import { names } from "./lib/catalog.mjs";
+import { linkState } from "./lib/link-state.mjs";
+import { baseFor, resolveAsset, target } from "./lib/harness-target.mjs";
+import { parseOrExit } from "./lib/cli.mjs";
 
-const args = process.argv.slice(2);
-const value = (flag, fallback) => {
-  const i = args.indexOf(flag);
-  return i === -1 ? fallback : args[i + 1];
+const SPEC = {
+  name: "scripts/doctor.mjs",
+  summary: "Verify the harness wiring: links into the repo, copies that drifted, entries the repo does not know.",
+  flags: ["verbose"],
+  options: {
+    target: { label: "<claude|codex>", default: "claude" },
+    dest: { label: "<path>" },
+  },
 };
-const destDir = path.resolve(value("--dest", path.join(os.homedir(), ".claude")));
+
+const args = parseOrExit(process.argv.slice(2), SPEC);
+const targetName = args.options.target;
+
+let destDir;
+try {
+  target(targetName);
+  destDir = baseFor(targetName, args.options.dest);
+} catch (error) {
+  console.error(`error: ${error.message}`);
+  process.exit(1);
+}
 
 const errors = [];
 const warnings = [];
 const linked = [];
+const missing = [];
 
-function hash(target) {
-  const digest = crypto.createHash("sha256");
-  const walk = (current) => {
-    const stat = fs.statSync(current);
-    if (stat.isDirectory()) {
-      for (const name of fs.readdirSync(current).sort()) walk(path.join(current, name));
-    } else {
-      digest.update(path.relative(target, current));
-      digest.update(fs.readFileSync(current));
-    }
-  };
-  walk(target);
-  return digest.digest("hex");
-}
-
-function inspect(label, linkPath, repoPath) {
-  let stat;
-  try {
-    stat = fs.lstatSync(linkPath);
-  } catch {
-    return { linked: false };
-  }
-
-  if (stat.isSymbolicLink()) {
-    let real;
-    try {
-      real = fs.realpathSync(linkPath);
-    } catch {
-      errors.push(`${label}: dangling link -> ${fs.readlinkSync(linkPath)}`);
-      return { linked: false };
-    }
-    if (!inside(real)) {
-      warnings.push(`${label}: points outside the repo (${real})`);
-      return { linked: false };
-    }
-    if (!fs.existsSync(real)) {
-      errors.push(`${label}: link target no longer exists (${rel(real)})`);
-      return { linked: false };
-    }
-    linked.push({ label, target: rel(real) });
-    return { linked: true };
-  }
-
-  if (!fs.existsSync(repoPath)) {
-    warnings.push(`${label}: local copy with no counterpart in the repo`);
-    return { linked: false };
-  }
-  if (hash(linkPath) === hash(repoPath)) {
-    warnings.push(`${label}: copy (identical now, will drift) — re-run: node scripts/link.mjs --apply --force`);
-  } else {
-    errors.push(`${label}: copy has drifted from the repo — merge it back, then re-link`);
-  }
-  return { linked: false };
-}
-
+// Each pair is a harness destination and the repo asset it should point at.
 const pairs = [
-  ...skills().map((name) => ({
+  ...names("skill").map((name) => ({
     label: `skills/${name}`,
-    link: path.join(destDir, "skills", name),
     repo: path.join(root, "skills", name),
+    ...resolveAsset(targetName, "skill", name, args.options.dest),
   })),
-  ...agents().map((name) => ({
+  ...names("agent").map((name) => ({
     label: `agents/${name}.md`,
-    link: path.join(destDir, "agents", `${name}.md`),
     repo: path.join(root, "agents", `${name}.md`),
+    ...resolveAsset(targetName, "agent", name, args.options.dest),
   })),
 ];
 
-const missing = [];
-for (const item of pairs) {
-  const result = inspect(item.label, item.link, item.repo);
-  if (!result.linked) {
-    const dest = path.relative(path.dirname(destDir), item.link).split(path.sep).join("/");
-    const isCopy = (() => {
-      try {
-        return !fs.lstatSync(item.link).isSymbolicLink();
-      } catch {
-        return false;
-      }
-    })();
-    if (!isCopy) missing.push(`${item.label} -> ${dest}`);
+for (const pair of pairs) {
+  const state = linkState(pair.dest, pair.repo);
+  const shown = path.relative(path.dirname(destDir), pair.dest).split(path.sep).join("/");
+
+  switch (state.state) {
+    case "linked":
+      linked.push({ label: pair.label, target: state.target });
+      break;
+    case "missing":
+      missing.push(`${pair.label} -> ${shown}`);
+      break;
+    case "dangling":
+      errors.push(`${pair.label}: dangling link -> ${state.target}`);
+      break;
+    case "foreign":
+      warnings.push(`${pair.label}: points outside the repo (${state.target})`);
+      break;
+    case "orphan":
+      warnings.push(`${pair.label}: local copy with no counterpart in the repo`);
+      break;
+    case "copy":
+      if (state.drifted) errors.push(`${pair.label}: copy has drifted from the repo — merge it back, then re-link`);
+      else warnings.push(`${pair.label}: copy (identical now, will drift) — re-run: node scripts/link.mjs --apply --force`);
+      break;
+    default:
+      warnings.push(`${pair.label}: unrecognised state ${state.state}`);
   }
 }
 
 // Entries in the harness that the repo does not know about.
 const foreign = [];
+const known = new Set(pairs.map((pair) => path.basename(pair.dest)));
 for (const [sub, label] of [
   ["skills", "skills"],
   ["agents", "agents"],
@@ -115,15 +94,14 @@ for (const [sub, label] of [
   if (!fs.existsSync(dir)) continue;
   for (const entry of fs.readdirSync(dir)) {
     if (entry.startsWith(".") || entry === "README.md") continue;
-    const known = pairs.some((pair) => path.basename(pair.link) === entry);
-    if (!known) foreign.push(`${label}/${entry}`);
+    if (!known.has(entry)) foreign.push(`${label}/${entry}`);
   }
 }
 
 // Link, import or ignore them — but do not print hundreds of lines by default.
 if (foreign.length) {
   warnings.push(`${foreign.length} entr${foreign.length === 1 ? "y" : "ies"} in ${destDir} not in the repo (not linked, not a problem)`);
-  if (args.includes("--verbose")) {
+  if (args.flags.verbose) {
     for (const entry of foreign) console.warn(`!  ${entry}`);
   } else {
     for (const entry of foreign.slice(0, 5)) console.warn(`!  ${entry}`);

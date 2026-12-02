@@ -7,18 +7,24 @@
 //   node scripts/new.mjs plugin content-ops
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { root, rel } from "./lib/workspace.mjs";
+import { pathOf } from "./lib/catalog.mjs";
+import * as catalogueIndex from "./lib/index.mjs";
+import { parseOrExit } from "./lib/cli.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const args = process.argv.slice(2);
-const flag = (name) => {
-  const i = args.indexOf(name);
-  return i === -1 ? undefined : args[i + 1];
+const SPEC = {
+  name: "scripts/new.mjs",
+  summary: "Scaffold an asset from its _template and add the INDEX.md row.",
+  options: { description: { label: "<sentence>" } },
+  names: ["type", "name"],
+  min: 2,
+  max: 2,
 };
-const positionals = args.filter((a, i) => !a.startsWith("--") && !(i > 0 && args[i - 1]?.startsWith("--")));
-const [type, name] = positionals;
 
-const TYPES = {
+const args = parseOrExit(process.argv.slice(2), SPEC);
+const [type, name] = args.positionals;
+
+const TEMPLATES = {
   skill: { dir: "skills", template: "skills/_template" },
   agent: { dir: "agents", template: "agents/_template.md" },
   mcp: { dir: "mcp", template: "mcp/_template" },
@@ -30,20 +36,18 @@ const fail = (message) => {
   process.exit(1);
 };
 
-if (!type || !name) {
-  fail("usage: node scripts/new.mjs <skill|agent|mcp|plugin> <name> [--description \"…\"]");
-}
-if (!TYPES[type]) fail(`unknown type "${type}" — expected one of ${Object.keys(TYPES).join(", ")}`);
+const template = TEMPLATES[type];
+if (!template) fail(`unknown type "${type}" — expected one of ${Object.keys(TEMPLATES).join(", ")}`);
 if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) fail(`name "${name}" must be lowercase letters, digits and hyphens`);
 
-const { dir, template } = TYPES[type];
-const description = flag("--description") ?? "TODO: one sentence on what this is and when to use it.";
-const target = type === "agent" ? path.join(root, dir, `${name}.md`) : path.join(root, dir, name);
+const description = args.options.description ?? "TODO: one sentence on what this is and when to use it.";
+const assetPath = pathOf(type, name);
+const target = path.join(root, assetPath);
 
-if (fs.existsSync(target)) fail(`${path.relative(root, target)} already exists`);
+if (fs.existsSync(target)) fail(`${assetPath} already exists`);
 
 fs.mkdirSync(path.dirname(target), { recursive: true });
-const source = path.join(root, template);
+const source = path.join(root, template.template);
 if (fs.statSync(source).isDirectory()) {
   fs.cpSync(source, target, { recursive: true });
 } else {
@@ -65,24 +69,35 @@ if (type === "skill") {
     ],
   ]);
 }
-if (type === "agent") replaceIn(target, [["name: _template", `name: ${name}`], ["description: Use when <the situation that should hand work to this agent>. <What it returns.>", `description: ${description}`]]);
+if (type === "agent") {
+  replaceIn(target, [
+    ["name: _template", `name: ${name}`],
+    [
+      "description: Use when <the situation that should hand work to this agent>. <What it returns.>",
+      `description: ${description}`,
+    ],
+  ]);
+}
 if (type === "mcp") {
-  replaceIn(path.join(target, "package.json"), [["\"mcp-template\"", `"mcp-${name}"`], ["\"description\": \"Minimal MCP server template: one echo tool over stdio.\"", `"description": ${JSON.stringify(description)}`]]);
+  replaceIn(path.join(target, "package.json"), [
+    ["\"mcp-template\"", `"mcp-${name}"`],
+    ["\"description\": \"Minimal MCP server template: one echo tool over stdio.\"", `"description": ${JSON.stringify(description)}`],
+  ]);
   replaceIn(path.join(target, "src/index.ts"), [["const SERVER_NAME = \"mcp-template\";", `const SERVER_NAME = "mcp-${name}";`]]);
   replaceIn(path.join(target, "README.md"), [["# mcp-template", `# mcp-${name}`]]);
 }
 if (type === "plugin") {
-  replaceIn(path.join(target, "plugin.json"), [["\"name\": \"_template\"", `"name": "${name}"`], ["\"description\": \"Bundle of skills, agents and MCP servers that belong together.\"", `"description": ${JSON.stringify(description)}`]]);
+  replaceIn(path.join(target, "plugin.json"), [
+    ["\"name\": \"_template\"", `"name": "${name}"`],
+    ["\"description\": \"Bundle of skills, agents and MCP servers that belong together.\"", `"description": ${JSON.stringify(description)}`],
+  ]);
   replaceIn(path.join(target, "README.md"), [["# Plugin: _template", `# Plugin: ${name}`]]);
 }
 
 // Append the INDEX row so the catalogue stays complete without hand-editing.
-const indexPath = path.join(root, "INDEX.md");
-const relative = path.relative(root, target).split(path.sep).join("/");
-const row = `| ${type} | ${name} | ${relative} | ${description.replace(/\|/g, "\\|")} | claude |`;
-fs.appendFileSync(indexPath, `${row}\n`);
+catalogueIndex.appendRow({ type, name, path: assetPath, description });
 
-console.log(`created ${relative}`);
+console.log(`created ${rel(target)}`);
 console.log(`updated INDEX.md`);
-if (type === "mcp") console.log(`next: cd ${relative} && bun install && bun run check`);
-if (type !== "mcp") console.log(`next: edit ${relative}${type === "agent" ? "" : "/SKILL.md"}, then run node scripts/check.mjs`);
+if (type === "mcp") console.log(`next: cd ${assetPath} && bun install && bun run check`);
+if (type !== "mcp") console.log(`next: edit ${rel(type === "agent" ? target : path.join(target, "SKILL.md"))}, then run node scripts/check.mjs`);

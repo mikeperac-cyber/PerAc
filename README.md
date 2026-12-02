@@ -30,11 +30,13 @@ node scripts/link.mjs                  # dry run: what would be linked where
 node scripts/link.mjs --apply          # create the links
 node scripts/doctor.mjs                # check the links are healthy            
 node scripts/link.mjs --import         # dry run: adopt existing ~/.claude assets
-node scripts/link.mjs --profile web     # link only what a profile lists         
-node scripts/harness.mjs diff claude    # what differs from the canonical config  
+node scripts/link.mjs --profile web     # link only what a profile lists        
+node scripts/link.mjs --target codex    # link into ~/.codex instead of ~/.claude
+node scripts/harness.mjs diff claude    # what differs from the canonical config    
 node scripts/mcp-test.mjs              # handshake each MCP server              
 node scripts/usage.mjs                 # which assets the logs actually mention  
 node scripts/evals.mjs                 # list + validate eval tasks              
+node --test scripts/lib/tests          # unit tests for the shared modules        
 ```
 
 ## Adding something
@@ -44,8 +46,9 @@ node scripts/evals.mjs                 # list + validate eval tasks
 2. Edit the content. Keep `description` in the frontmatter specific: it is what the
    harness matches on when deciding whether to load the skill or delegate to the agent.
 3. Run `node scripts/check.mjs`.
-4. If you changed a skill, run its eval: `node scripts/evals.mjs sheet <task>`.
-5. Commit.
+4. If you changed `scripts/lib/`, run `node --test scripts/lib/tests`.
+5. If you changed a skill, run its eval: `node scripts/evals.mjs sheet <task>`.
+6. Commit.
 
 Anything starting with `_` (such as `skills/_template/`) is skipped by the checker and
 is not linked into a harness.

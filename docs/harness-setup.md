@@ -23,13 +23,23 @@ target is itself a symlink.
 
 ## Adding a harness
 
-Add an entry to the `targets` list at the top of `scripts/link.mjs`:
+Add one entry to `TARGETS` in `scripts/lib/harness-target.mjs`:
 
 ```js
-{ label: "codex", skills: "~/.codex/skills", agents: "~/.codex/agents" }
+cursor: {
+  name: "cursor",
+  root: () => path.join(os.homedir(), ".cursor"),
+  asset: standardAsset,            // skills/<name>, agents/<name>.md
+  settings: null,
+  instructions: null,
+  sample: {},
+},
 ```
 
-Keep the destination inside the user's home directory and keep `_`-prefixed assets out.
+`link.mjs`, `doctor.mjs` and `harness.mjs` all read that map, so a new target needs no
+script edits: `--target cursor` works immediately for linking, checking and applying
+config. Use `standardAsset` unless the harness lays assets out differently. Keep the
+destination inside the user's home directory and keep `_`-prefixed assets out.
 Harness-wide config (settings, hooks, instruction files) is not linked automatically —
 copy the sample from `harness/<harness>/` into place and edit it, since those files
 usually need machine-specific paths.
@@ -83,8 +93,8 @@ skipped and reported.
 
 `node scripts/doctor.mjs` verifies the wiring, not the content: dangling links, links
 pointing outside the repo, copies that drifted (Windows falls back to a copy when a symlink
-is unavailable), and entries in the harness that the repo does not know about. Run it after
-moving the repo or pulling changes. Foreign entries are summarised; `--verbose` lists them,
+is unavailable), and entries in the harness that the repo does not know about. It takes
+the same `--target` and `--dest` as `link.mjs`. Run it after moving the repo or pulling changes. Foreign entries are summarised; `--verbose` lists them,
 and `--import` adopts them into the repo.
 
 ## Canonical settings

@@ -8,14 +8,18 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { skills, agents } from "./lib/workspace.mjs";
+import { names } from "./lib/catalog.mjs";
+import { parseOrExit } from "./lib/cli.mjs";
 
-const args = process.argv.slice(2);
-const value = (flag, fallback) => {
-  const i = args.indexOf(flag);
-  return i === -1 ? fallback : args[i + 1];
+const SPEC = {
+  name: "scripts/usage.mjs",
+  summary: "Report which skills and agents the session logs mention (heuristic).",
+  flags: ["json"],
+  options: { days: { label: "<n>", default: "0" } },
 };
-const days = Number(value("--days", "0"));
+
+const args = parseOrExit(process.argv.slice(2), SPEC);
+const days = Number(args.options.days);
 const cutoff = days > 0 ? Date.now() - days * 86_400_000 : 0;
 
 const projectDir = path.join(os.homedir(), ".claude", "projects");
@@ -55,8 +59,8 @@ const patternsFor = (type, name) => [
 ].filter(Boolean);
 
 const targets = [
-  ...skills().map((name) => ["skill", name]),
-  ...agents().map((name) => ["agent", name]),
+  ...names("skill").map((name) => ["skill", name]),
+  ...names("agent").map((name) => ["agent", name]),
 ];
 
 let lines = 0;
@@ -81,8 +85,7 @@ for (const file of files) {
     for (const [type, name] of targets) {
       for (const pattern of patternsFor(type, name)) {
         pattern.lastIndex = 0;
-        let match;
-        while ((match = pattern.exec(line)) !== null) bump(type, name, time);
+        while (pattern.exec(line) !== null) bump(type, name, time);
       }
     }
   }
@@ -91,7 +94,7 @@ for (const file of files) {
 const rows = [...stats.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 const date = (time) => (time ? new Date(time).toISOString().slice(0, 10) : "—");
 
-if (args.includes("--json")) {
+if (args.flags.json) {
   console.log(JSON.stringify({ scannedFiles: files.length, scannedLines: lines, usage: rows }, null, 2));
   process.exit(0);
 }

@@ -66,20 +66,6 @@ export function readJson(file, fallback = undefined) {
   }
 }
 
-const INDEX_HEADER = "| Type | Name | Path | What it's for | Harnesses |";
-
-// Append a catalogue row unless the asset path is already listed.
-export function appendIndexRow(type, name, assetPath, description, harnesses = "claude") {
-  const file = path.join(root, "INDEX.md");
-  const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : `${INDEX_HEADER}\n| --- | --- | --- | --- | --- |\n`;
-  if (current.includes(`| ${assetPath} |`) || current.includes(` ${assetPath} `)) return false;
-  const clean = String(description ?? "TODO: one sentence on what this is and when to use it.").replace(/\|/g, "\\|");
-  const row = `| ${type} | ${name} | ${assetPath} | ${clean} | ${harnesses} |`;
-  const next = current.endsWith("\n") ? `${current}${row}\n` : `${current}\n${row}\n`;
-  fs.writeFileSync(file, next);
-  return true;
-}
-
 export const exists = (p) => {
   try {
     fs.lstatSync(p);

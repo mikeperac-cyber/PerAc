@@ -13,6 +13,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - run: node --test scripts/lib/tests
       - run: node scripts/check.mjs
       - run: node scripts/evals.mjs --check
 

@@ -62,6 +62,25 @@ lists of the skills, agents and MCP servers they bundle, using repo-relative pat
 - Never commit real API keys, tokens or machine-specific absolute paths. Local overrides
   belong in `*.local.json`, which git ignores.
 
+## Shared modules
+
+Scripts do not each parse argv or read frontmatter. `scripts/lib/` holds the shared
+reading of the workspace:
+
+| Module | Answers |
+| --- | --- |
+| `workspace.mjs` | repo root, asset listing, frontmatter, JSON |
+| `catalog.mjs` | what an asset type is, whether a name exists, its path and description |
+| `index.mjs` | INDEX.md rows, exact path membership, appending a row |
+| `profiles.mjs` | which assets a profile selects, which references are broken |
+| `harness-target.mjs` | where each harness keeps skills, agents and config |
+| `link-state.mjs` | what is actually at a harness link path |
+| `cli.mjs` | argv parsing, usage text and usage errors |
+
+A script declares its flags beside its logic and imports these; it does not carry a
+private copy. Unit tests live in `scripts/lib/tests/` and run with
+`node --test scripts/lib/tests`.
+
 ## INDEX.md
 
 Every skill, agent, MCP server and plugin gets a row in `INDEX.md`. `scripts/check.mjs`
