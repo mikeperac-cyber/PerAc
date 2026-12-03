@@ -47,7 +47,8 @@ node --test scripts/lib/tests          # unit tests for the shared modules
    harness matches on when deciding whether to load the skill or delegate to the agent.
 3. Run `node scripts/check.mjs`.
 4. If you changed `scripts/lib/`, run `node --test scripts/lib/tests`.
-5. If you changed a skill, run its eval: `node scripts/evals.mjs sheet <task>`.
+5. If you changed a skill, run its eval: `node scripts/evals.mjs sheet <task>`, then
+   `node scripts/evals.mjs record <task>`.
 6. Commit.
 
 Anything starting with `_` (such as `skills/_template/`) is skipped by the checker and

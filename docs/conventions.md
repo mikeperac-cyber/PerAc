@@ -91,6 +91,7 @@ reports anything missing; `scripts/new.mjs` adds the row for you.
 - `profiles/<name>.json` lists the names of skills, agents and MCP servers one kind of
   project should load; `"*"` means everything. A name that does not exist is a problem,
   not a silent no-op.
+| `evidence.mjs` | which eval results exist, which tasks have none |
 - `evals/tasks/<name>.md` names one asset in its `asset:` frontmatter, and needs a
   `## Prompt` and a `## Pass criteria` section. Criteria are observable, and one task
   tests one asset.

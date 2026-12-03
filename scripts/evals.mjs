@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { root, rel, frontmatter } from "./lib/workspace.mjs";
 import { exists } from "./lib/catalog.mjs";
+import * as evidence from "./lib/evidence.mjs";
 import { parseOrExit } from "./lib/cli.mjs";
 
 const SPEC = {
@@ -52,6 +53,46 @@ for (const file of files) {
   tasks.push({ name, file: `evals/tasks/${file}`, asset: meta.asset, repeats: meta.repeats ?? "1", prompt, criteria });
 }
 
+if (command === "record" && wanted) {
+  const task = tasks.find((entry) => entry.name === wanted);
+  if (!task) {
+    console.error(`error: no task "${wanted}"${tasks.length ? ` — available: ${tasks.map((entry) => entry.name).join(", ")}` : ""}`);
+    process.exit(1);
+  }
+  const file = evidence.resultFile(task.name);
+  if (fs.existsSync(file)) {
+    console.error(`error: ${rel(file)} already exists — edit that file rather than recording twice`);
+    process.exit(1);
+  }
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(
+    file,
+    [
+      "---",
+      `task: ${task.name}`,
+      `asset: ${task.asset}`,
+      `recorded: ${new Date().toISOString().slice(0, 10)}`,
+      "---",
+      "",
+      `# ${task.name}`,
+      "",
+      `## Baseline — ${task.asset} not loaded`,
+      "- <criterion>: pass/fail — <one line of what happened>",
+      "",
+      `## With asset — ${task.asset} loaded`,
+      "- <criterion>: pass/fail — <one line of what changed>",
+      "",
+      "## Verdict",
+      "",
+      "- <keep / narrow the description / remove>",
+      "",
+    ].join("\n"),
+  );
+  console.log(`recorded ${rel(file)}\n`);
+  console.log("fill in both runs, then: node scripts/check.mjs");
+  process.exit(0);
+}
+
 if (command === "sheet" && wanted) {
   const task = tasks.find((entry) => entry.name === wanted);
   if (!task) {
@@ -80,6 +121,12 @@ if (!check || problems.length === 0) {
     console.log(`${task.name.padEnd(28)} ${String(task.asset).padEnd(24)} runs ${task.repeats}`);
   }
   if (tasks.length) console.log("\nrun one: node scripts/evals.mjs sheet <task>");
+  const recorded = evidence.results();
+  const pending = evidence.tasksWithoutResults();
+  console.log(
+    `\n${recorded.length} recorded result(s) in evals/results/${pending.length ? `, ${pending.length} task(s) still unrecorded` : ""}`,
+  );
+  if (tasks.length && pending.length) console.log("record one: node scripts/evals.mjs record <task>");
 }
 
 if (problems.length) {
