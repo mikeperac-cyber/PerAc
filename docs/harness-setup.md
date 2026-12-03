@@ -115,3 +115,6 @@ node scripts/harness.mjs apply codex --dest ./AGENTS.md --apply
 handshake, and reports the tools it exposes — a server that fails to start otherwise only
 shows up as a broken tool mid-task. Build first (`cd mcp/<name> && bun run build`), then
 write a config with `node scripts/mcp-test.mjs --write .mcp.json`.
+Each written file keeps a `.bak-<timestamp>` beside it; `doctor.mjs --backups` is the
+audit of those. A backup whose name carries a timestamp is dated; one that does not (an
+older `.bak-doctor`) is shown as `suffix "doctor"` rather than a guessed date.

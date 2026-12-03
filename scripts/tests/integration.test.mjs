@@ -48,3 +48,21 @@ test("doctor names the missing assets when nothing is linked yet", () => {
     fs.rmSync(dest, { recursive: true, force: true });
   }
 });
+
+test("doctor --backups shows a literal suffix when the name has no timestamp", () => {
+  const dest = fresh();
+  try {
+    // An older version of the tools left .bak-doctor; a current one leaves a
+    // timestamped .bak-<ISO>. Both must be reported, and differently.
+    fs.writeFileSync(path.join(dest, "settings.json.bak-doctor"), "{}\n");
+    fs.writeFileSync(path.join(dest, "config.json.bak-2026-12-03T13-31-46"), "{}\n");
+
+    const doctor = run("scripts/doctor.mjs", "--dest", dest, "--backups");
+    assert.equal(doctor.status, 0, doctor.stderr);
+    assert.match(doctor.stdout, /suffix "doctor"/);
+    assert.match(doctor.stdout, /2026-12-03 13-31-46/);
+    assert.doesNotMatch(doctor.stdout, /unknown date/);
+  } finally {
+    fs.rmSync(dest, { recursive: true, force: true });
+  }
+});
