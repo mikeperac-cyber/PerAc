@@ -39,6 +39,7 @@ these folders; they do not keep copies.
 node --test scripts/lib/tests scripts/tests   # unit + integration
 node scripts/check.mjs                       # rules, index, links, secrets, paths
 node scripts/evals.mjs --check               # eval task and result references
+node scripts/report.mjs                       # the page: stats, findings, pipeline, catalogue
 ```
 
 `node bin/perac <command>` runs the same scripts; `check.mjs --json` is the same

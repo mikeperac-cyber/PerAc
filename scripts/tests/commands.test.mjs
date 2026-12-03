@@ -7,6 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -42,6 +43,23 @@ test("bin/perac runs a command with its own flags", () => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /no backups/);
 });
+
+test("perac report writes a self-contained document", () => {
+  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "perac-report-")), "report.html");
+  const result = run("bin/perac", "report", "--out", out);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(fs.readFileSync(out, "utf8"), /^<!doctype html>/i);
+  assert.match(result.stdout, /report\.html|\.html/);
+});
+
+test("perac report refuses a layout it does not have", () => {
+  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "perac-report-")), "report.html");
+  const result = run("bin/perac", "report", "--layout", "neon", "--out", out);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /neon/);
+  assert.equal(fs.existsSync(out), false);
+});
+
 
 test("check --json reports the same verdict as a machine-readable object", () => {
   const result = run("scripts/check.mjs", "--json");

@@ -20,6 +20,7 @@ const COMMANDS = {
   "mcp-test": "mcp-test.mjs",
   usage: "usage.mjs",
   evals: "evals.mjs",
+  report: "report.mjs",
 };
 
 const [command, ...rest] = process.argv.slice(2);

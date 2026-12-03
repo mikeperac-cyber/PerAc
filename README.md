@@ -41,6 +41,9 @@ node scripts/usage.mjs                 # which assets the logs actually mention
 node scripts/usage.mjs --unused        # assets no log mentions, and how many have a result
 node scripts/evals.mjs                 # list + validate eval tasks
 node scripts/evals.mjs record <task>   # record a baseline and a with-asset run
+node scripts/report.mjs                # write report.html: the whole workspace, ranked
+node scripts/report.mjs --layout editorial  # the same page, as a light editorial
+node scripts/serve.mjs                 # the same page on http://127.0.0.1:8787
 node scripts/doctor.mjs --backups      # what link/import replaced, and when
 node scripts/doctor.mjs --fix          # what it can repair; add --apply to do it
 node scripts/usage.mjs --deprecated    # assets marked deprecated, and their usage
