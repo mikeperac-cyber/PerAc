@@ -30,7 +30,7 @@ node scripts/link.mjs                  # dry run: what would be linked where
 node scripts/link.mjs --apply          # create the links
 node scripts/doctor.mjs                # check the links are healthy            
 node scripts/link.mjs --import         # dry run: adopt existing ~/.claude assets
-node scripts/link.mjs --profile web     # link only what a profile lists        
+node scripts/link.mjs --profile build  # link only what a profile lists
 node scripts/link.mjs --target codex    # link into ~/.codex instead of ~/.claude
 node scripts/harness.mjs diff claude    # what differs from the canonical config    
 node scripts/mcp-test.mjs              # handshake each MCP server              

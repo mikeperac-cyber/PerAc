@@ -74,7 +74,9 @@ node scripts/link.mjs --profile web --dest .claude --apply
 
 Use a project-local `.claude/` for work that only applies to one repo; use `~/.claude` for
 the assets you want everywhere. A profile is the answer to "which assets does this kind of
-project actually need", so add one per kind of work rather than one per project.
+project actually need", so add one per kind of work rather than one per project. A plugin
+in `plugins/<name>/` bundles the same set for a harness that installs bundles.
+node scripts/link.mjs --profile build --apply        # the whole build pipeline
 
 ## Import
 

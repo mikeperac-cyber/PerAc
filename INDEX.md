@@ -20,3 +20,5 @@ fails if a skill, agent, MCP server or plugin is missing from this table.
 | skill | simplify | skills/simplify | Use when code works but is harder to change than it should be — remove accidental complexity in small verified steps and prove behaviour is unchanged instead of rewriting. | claude |
 | skill | code-review | skills/code-review | Use when reviewing a diff, branch or pull request before merge — find correctness, security and design problems, verify them against the code, and report them ordered by impact. | claude |
 | skill | review-triage | skills/review-triage | Use when you receive review feedback or a pile of findings — verify each claim, fix what is real, push back with evidence on what is not, and leave a record of the decisions. | claude |
+| plugin | build | plugins/build | The whole software-building pipeline as one bundle, in order | claude, codex |
+| profile | build | profiles/build.json | Everything the pipeline needs, for a project being designed and built | — |
