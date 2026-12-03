@@ -16,7 +16,12 @@ export function files() {
   return fs.readdirSync(DIR).filter((file) => file.endsWith(".md")).sort();
 }
 
-/** One entry per recorded result: { task, asset, date, file }. */
+/**
+ * One entry per recorded result: { task, asset, date, model, harness, file }.
+ *
+ * `model` and `harness` are what make a result comparable: "two clean wins keep the
+ * asset" only means something if both runs used the same model in the same harness.
+ */
 export function results() {
   return files().map((file) => {
     const meta = frontmatter(path.join(DIR, file)) ?? {};
@@ -26,6 +31,8 @@ export function results() {
       task: meta.task ?? (match ? match[1] : stem),
       asset: meta.asset ?? "",
       date: meta.recorded ?? (match ? match[2] : ""),
+      model: meta.model ?? "",
+      harness: meta.harness ?? "",
       file: `evals/results/${file}`,
     };
   });
@@ -40,15 +47,29 @@ export function has(type, name) {
   return assetPaths().has(type === "skill" ? `skills/${name}` : `agents/${name}`);
 }
 
-/** Tasks in evals/tasks/ with no recorded result yet — what check warns about. */
-export function tasksWithoutResults() {
+/** The tasks in evals/tasks/: { task, asset } read from each file's frontmatter. */
+function tasks() {
   const tasksDir = path.join(root, "evals", "tasks");
   if (!fs.existsSync(tasksDir)) return [];
-  const recorded = new Set(results().map((result) => result.task));
   return fs
     .readdirSync(tasksDir)
     .filter((file) => file.endsWith(".md"))
-    .map((file) => file.replace(/\.md$/, ""))
+    .map((file) => ({
+      task: file.replace(/\.md$/, ""),
+      asset: String(frontmatter(path.join(tasksDir, file))?.asset ?? ""),
+    }));
+}
+
+/** Asset paths a task names — one of the ways eval coverage is met. */
+export function taskedAssets() {
+  return new Set(tasks().map((entry) => entry.asset).filter(Boolean));
+}
+
+/** Tasks in evals/tasks/ with no recorded result yet — what check notes. */
+export function tasksWithoutResults() {
+  const recorded = new Set(results().map((result) => result.task));
+  return tasks()
+    .map((entry) => entry.task)
     .filter((task) => !recorded.has(task))
     .sort();
 }

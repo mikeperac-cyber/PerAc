@@ -72,6 +72,9 @@ if (command === "record" && wanted) {
       `task: ${task.name}`,
       `asset: ${task.asset}`,
       `recorded: ${new Date().toISOString().slice(0, 10)}`,
+      // A win against another model or another harness proves nothing about this one.
+      "model: <the model you ran>",
+      "harness: <claude|codex>",
       "---",
       "",
       `# ${task.name}`,
@@ -108,7 +111,9 @@ if (command === "sheet" && wanted) {
   console.log(`Prompt:\n${task.prompt}\n`);
   console.log(`Pass criteria:\n${task.criteria}\n`);
   console.log(`Record both runs in ${results}: outcome per criterion, plus one line on`);
-  console.log("what the asset changed. Two clean wins are enough to keep it; two losses");
+  console.log("what the asset changed. Keep model: and harness: identical in both runs —");
+  console.log("a win against another model or harness is not evidence for this one.");
+  console.log("Two clean wins are enough to keep it; two losses");
   console.log("mean rewriting the description or removing the asset.");
   process.exit(0);
 }

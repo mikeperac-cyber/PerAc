@@ -35,6 +35,8 @@ once whether any never-mentioned asset has a result.
 task: librarian-find
 asset: skills/librarian
 recorded: 2026-12-02
+model: <the model you ran>
+harness: <claude|codex>
 ---
 
 # librarian-find
@@ -50,8 +52,17 @@ recorded: 2026-12-02
 - keep / narrow the description / remove
 ```
 
+## Coverage
+
+An asset needs a task, a result, or an explicit waiver: `evals: none` in its frontmatter.
+`check.mjs` fails on an asset with none of the three — a waiver is a decision someone
+wrote down, and silence is not. Add the waiver when you add the asset, then replace it
+with a task the first time the asset is worth testing.
+
 ## Rules
 
+- Keep `model:` and `harness:` the same in both runs. A win against another model, or
+the same model in another harness, says nothing about this one.
 - One task tests one asset; do not chain unrelated checks into a single prompt.
 - Criteria are observable: "names the correct skill folder", not "understands the repo".
 - Keep tasks short and reusable; a task that depends on a specific file's current content

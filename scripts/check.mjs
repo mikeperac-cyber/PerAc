@@ -142,17 +142,22 @@ function profiles() {
   }
 }
 
+// A task and a result point at their asset the same way: one check, one message.
+function evalAsset(file, asset) {
+  const [type, name] = String(asset ?? "").split("/");
+  if (!asset) ctx.problems.push(`${file}: frontmatter needs "asset: skills/<name>"`);
+  else if (!assetExists(type === "skills" ? "skill" : "agent", name)) {
+    ctx.problems.push(`${file}: unknown asset "${asset}"`);
+  }
+}
+
 function evalTasks() {
   // The asset must exist and both sections must be present.
   for (const file of list(path.join("evals", "tasks"), "file").filter((f) => f.endsWith(".md"))) {
     const assetPath = `evals/tasks/${file}`;
     const full = path.join(root, assetPath);
     const text = fs.readFileSync(full, "utf8");
-    const [type, asset] = String(frontmatter(full)?.asset ?? "").split("/");
-    if (!asset) ctx.problems.push(`${assetPath}: frontmatter needs "asset: skills/<name>"`);
-    else if (!assetExists(type === "skills" ? "skill" : "agent", asset)) {
-      ctx.problems.push(`${assetPath}: unknown asset "${type}/${asset}"`);
-    }
+    evalAsset(assetPath, frontmatter(full)?.asset);
     if (!/^## Prompt\s*$/m.test(text)) ctx.problems.push(`${assetPath}: missing "## Prompt" section`);
     if (!/^## Pass criteria\s*$/m.test(text)) ctx.problems.push(`${assetPath}: missing "## Pass criteria" section`);
   }
@@ -261,12 +266,13 @@ function crossReferences() {
 
 function evalEvidence() {
   // The eval README promises a recorded result for a skill change; nothing read them.
+  // One loop: a result is one row, whether it is checked for its asset or its run.
+  // The skeleton writes placeholders: an unfilled one is not a recorded run.
+  const filled = (value) => Boolean(value) && !value.trim().startsWith("<");
   for (const result of evidence.results()) {
-    const [type, name] = String(result.asset).split("/");
-    if (!result.asset) ctx.problems.push(`${result.file}: frontmatter needs "asset: skills/<name>"`);
-    else if (!assetExists(type === "skills" ? "skill" : "agent", name)) {
-      ctx.problems.push(`${result.file}: unknown asset "${result.asset}"`);
-    }
+    evalAsset(result.file, result.asset);
+    if (!filled(result.model)) ctx.problems.push(`${result.file}: frontmatter needs "model:" — a result cannot be compared without it`);
+    if (!filled(result.harness)) ctx.problems.push(`${result.file}: frontmatter needs "harness:" — the same model in a different harness is a different result`);
   }
   // One closing note rather than a warning per run: --quiet (the edit hook) stays silent.
   const pending = evidence.tasksWithoutResults();
