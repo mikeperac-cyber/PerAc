@@ -21,6 +21,7 @@ const quiet = process.argv.includes("--quiet");
 const indexFile = path.join(root, "INDEX.md");
 const listed = new Set(catalogueIndex.rows().map((row) => row.path));
 const indexRows = new Map(catalogueIndex.rows().map((row) => [row.path, row]));
+const normal = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
 
 // Only the total is printed; the rules below validate the rows themselves.
 const assetCount =
@@ -40,6 +41,23 @@ const ctx = {
 
 /* ------------------------------------------------------------------- rules */
 
+// The description is the routing signal, and it is stored twice: the frontmatter the
+// harness reads, and the INDEX row a human reads. Nothing compared them, so a row could
+// describe a skill that no longer exists in that form.
+function routingDescription(assetPath, description) {
+  if (!description) {
+    ctx.problems.push(`${assetPath}: description is required`);
+    return;
+  }
+  if (!/^Use when/i.test(description)) {
+    ctx.problems.push(`${assetPath}: description must start with "Use when" — it is the routing signal`);
+  }
+  const row = indexRows.get(assetPath);
+  if (row && normal(row.description) !== normal(description)) {
+    ctx.problems.push(`${assetPath}: INDEX.md description differs from frontmatter — rewrite the row to match`);
+  }
+}
+
 function skills() {
   for (const name of names("skill")) {
     const assetPath = `skills/${name}`;
@@ -55,8 +73,8 @@ function skills() {
       continue;
     }
     if (fm.name !== name) ctx.problems.push(`${assetPath}/SKILL.md: name "${fm.name ?? ""}" must equal folder "${name}"`);
-    if (!fm.description) ctx.problems.push(`${assetPath}/SKILL.md: description is required`);
-    else if (fm.description.length > 1024) ctx.warnings.push(`${assetPath}: description is ${fm.description.length} chars (aim under 1024)`);
+    routingDescription(assetPath, fm.description);
+    if (fm.description && fm.description.length > 1024) ctx.warnings.push(`${assetPath}: description is ${fm.description.length} chars (aim under 1024)`);
   }
 }
 
@@ -71,7 +89,7 @@ function agents() {
       continue;
     }
     if (fm.name !== name) ctx.problems.push(`agents/${name}.md: name "${fm.name ?? ""}" must equal filename "${name}"`);
-    if (!fm.description) ctx.problems.push(`agents/${name}.md: description is required`);
+    routingDescription(`agents/${name}.md`, fm.description);
   }
 }
 
