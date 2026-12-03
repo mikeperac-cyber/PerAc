@@ -6,20 +6,23 @@
 //   node scripts/doctor.mjs --target codex
 //   node scripts/doctor.mjs --dest .claude
 //   node scripts/doctor.mjs --backups
+//   node scripts/doctor.mjs --fix               # dry run: what it would repair
+//   node scripts/doctor.mjs --fix --apply
 import fs from "node:fs";
 import path from "node:path";
 import { root, readJson } from "./lib/workspace.mjs";
 import { names } from "./lib/catalog.mjs";
 import { linkState } from "./lib/link-state.mjs";
 import { baseFor, resolveAsset, target, mcpConfig } from "./lib/harness-target.mjs";
+import { linkOne } from "./lib/link-create.mjs";
 import * as catalogueIndex from "./lib/index.mjs";
 import { parseOrExit } from "./lib/cli.mjs";
 
 const SPEC = {
   name: "scripts/doctor.mjs",
   summary:
-    "Verify the harness wiring: links into the repo, copies that drifted, entries the repo does not know, MCP registration.",
-  flags: ["verbose", "backups"],
+    "Verify the harness wiring: links into the repo, copies that drifted, entries the repo does not know, MCP registration, deprecated assets still linked.",
+  flags: ["verbose", "backups", "fix", "apply"],
   options: {
     target: { label: "<claude|codex>", default: "claude" },
     dest: { label: "<path>" },
@@ -99,6 +102,8 @@ const warnings = [];
 const linked = [];
 const missing = [];
 const skipped = [];
+// Repairs that are mechanical and reversible: an identical copy, or a link to nothing.
+const repairs = [];
 
 // Each pair is a harness destination and the repo asset it should point at.
 const pairs = [];
@@ -125,12 +130,17 @@ for (const pair of pairs) {
   switch (state.state) {
     case "linked":
       linked.push({ label: pair.label, target: state.target });
+      // A deprecated asset still linked everywhere is the state deprecation should end.
+      if (catalogueIndex.statusFor(pair.label) === "deprecated") {
+        warnings.push(`${pair.label}: deprecated and still linked — unlink it, or drop the row's Status back to active`);
+      }
       break;
     case "missing":
       missing.push(`${pair.label} -> ${shown}`);
       break;
     case "dangling":
       errors.push(`${pair.label}: dangling link -> ${state.target}`);
+      repairs.push({ pair, action: "re-link", detail: `dangling link -> ${state.target}` });
       break;
     case "foreign":
       warnings.push(`${pair.label}: points outside the repo (${state.target})`);
@@ -139,11 +149,55 @@ for (const pair of pairs) {
       warnings.push(`${pair.label}: local copy with no counterpart in the repo`);
       break;
     case "copy":
-      if (state.drifted) errors.push(`${pair.label}: copy has drifted from the repo — merge it back, then re-link`);
-      else warnings.push(`${pair.label}: copy (identical now, will drift) — re-run: node scripts/link.mjs --apply --force`);
+      if (state.drifted) {
+        errors.push(`${pair.label}: copy has drifted from the repo — merge it back, then re-link`);
+      } else {
+        warnings.push(`${pair.label}: copy (identical now, will drift) — node scripts/doctor.mjs --fix --apply`);
+        repairs.push({ pair, action: "replace copy", detail: "identical copy, kept as a .bak-* file" });
+      }
       break;
     default:
       warnings.push(`${pair.label}: unrecognised state ${state.state}`);
+  }
+}
+
+/* -------------------------------------------------------------------- fix  */
+
+// doctor could name these two states but only "fix it by hand". Both repairs are
+// mechanical, and both keep what was there: an identical copy is renamed aside before
+// the link is created, and a dangling link holds no content.
+if (args.flags.fix) {
+  if (repairs.length === 0) {
+    console.log(`nothing to repair in ${destDir}`);
+  } else if (!args.flags.apply) {
+    console.log(`${repairs.length} repair(s) possible (dry run — add --apply):`);
+    for (const item of repairs) console.log(`  ${item.action}: ${item.pair.label} — ${item.detail}`);
+  } else {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    for (const item of repairs) {
+      const { pair } = item;
+      if (item.action === "replace copy") {
+        const backup = `${pair.dest}.bak-${stamp}`;
+        fs.renameSync(pair.dest, backup);
+        console.log(`✓ ${pair.label}: copy kept as ${path.basename(backup)}`);
+      } else {
+        try {
+          fs.unlinkSync(pair.dest);
+        } catch {
+          fs.rmdirSync(pair.dest);
+        }
+      }
+      const done = linkOne({ src: pair.repo, dest: pair.dest, dir: pair.dir });
+      console.log(`✓ ${pair.label}: ${done}`);
+    }
+    // The findings above are now stale: drop what was just repaired.
+    const fixed = repairs.map((item) => item.pair.label);
+    for (const list of [errors, warnings]) {
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        if (fixed.some((label) => list[i].startsWith(label))) list.splice(i, 1);
+      }
+    }
+    for (const item of repairs) linked.push({ label: item.pair.label, target: path.relative(root, item.pair.repo) });
   }
 }
 

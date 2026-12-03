@@ -123,6 +123,35 @@ test("doctor --backups reports an empty target and exits clean", () => {
   }
 });
 
+test("doctor --fix replaces an identical copy with a link", () => {
+  const dest = fresh();
+  try {
+    const linked = run("scripts/link.mjs", "--dest", dest, "--apply");
+    assert.equal(linked.status, 0, linked.stderr);
+
+    // Replace the link with a real copy: the state doctor calls "identical, will drift".
+    const linkPath = path.join(dest, "skills", "librarian");
+    unlinkOnly(linkPath);
+    fs.cpSync(path.join(repo, "skills", "librarian"), linkPath, { recursive: true });
+
+    const dry = run("scripts/doctor.mjs", "--dest", dest, "--fix");
+    assert.equal(dry.status, 0, dry.stderr);
+    assert.match(dry.stdout, /1 repair\(s\) possible/);
+    assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), false, "a dry run must not repair");
+
+    const fixed = run("scripts/doctor.mjs", "--dest", dest, "--fix", "--apply");
+    assert.equal(fixed.status, 0, fixed.stderr);
+    assert.ok(fs.lstatSync(linkPath).isSymbolicLink());
+    assert.match(fixed.stdout, /copy kept as .*\.bak-/);
+
+    const after = run("scripts/doctor.mjs", "--dest", dest);
+    assert.equal(after.status, 0, after.stderr);
+    assert.doesNotMatch(after.stderr, /will drift/);
+  } finally {
+    fs.rmSync(dest, { recursive: true, force: true });
+  }
+});
+
 test("registering without --apply writes no config", () => {
   const dir = fresh();
   try {

@@ -16,6 +16,7 @@ import { names, pathOf } from "./lib/catalog.mjs";
 import * as catalogueIndex from "./lib/index.mjs";
 import * as profiles from "./lib/profiles.mjs";
 import { baseFor, resolveAsset, target } from "./lib/harness-target.mjs";
+import { linkOne } from "./lib/link-create.mjs";
 import { parseOrExit } from "./lib/cli.mjs";
 
 const SPEC = {
@@ -94,33 +95,6 @@ function selection() {
 
 /* ------------------------------------------------------------------- linking  */
 
-function linkOne({ src, dest, dir }) {
-  if (exists(dest)) {
-    if (force && fs.lstatSync(dest).isSymbolicLink()) {
-      fs.unlinkSync(dest);
-    } else {
-      return "skip (exists)";
-    }
-  }
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  try {
-    // Windows: junctions for directories need no elevation.
-    fs.symlinkSync(src, dest, dir ? "junction" : "file");
-    return "symlink";
-  } catch {
-    if (!dir) {
-      try {
-        fs.linkSync(src, dest);
-        return "hardlink";
-      } catch {
-        /* fall through to copy */
-      }
-    }
-    fs.cpSync(src, dest, { recursive: true });
-    return "copy";
-  }
-}
-
 function planLinks({ skills: chosenSkills, agents: chosenAgents }) {
   return [
     ...chosenSkills.map((name) => ({
@@ -158,7 +132,11 @@ function runLink() {
   const chosen = selection();
   const rows = planLinks(chosen).map((item) => ({
     ...item,
-    action: dry ? (exists(item.dest) ? "skip (exists)" : "would link") : linkOne(item),
+    action: dry
+      ? exists(item.dest)
+        ? "skip (exists)"
+        : "would link"
+      : linkOne({ ...item, force }),
   }));
   console.log(`linking ${chosen.label} -> ${destDir} (${targetName})\n`);
   report(rows);
@@ -230,7 +208,7 @@ function runImport() {
     fs.cpSync(item.from, item.target, { recursive: true });
     fs.mkdirSync(backupDir, { recursive: true });
     fs.renameSync(item.from, path.join(backupDir, path.basename(item.from)));
-    linkOne({ src: item.target, dest: item.from, dir: item.type === "skill" });
+    linkOne({ src: item.target, dest: item.from, dir: item.type === "skill", force: true });
     catalogueIndex.appendRow({
       type: item.type,
       name: item.name,
