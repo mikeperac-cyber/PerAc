@@ -82,3 +82,5 @@ kept / reverted — <reason>, cost: <memory/complexity/deps>
 - Benchmarking in development mode, with a debugger attached, or with a cold cache and calling
   it production. Say what the environment was.
 - Making the code much more complex for a small gain and not saying so. Name the trade.
+
+Next in the pipeline: `skills/code-review`.

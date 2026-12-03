@@ -73,3 +73,5 @@ ceremony, and ceremony trains people to ignore plans.
 - Planning past the uncertainty instead of naming it. If step 4 might be impossible, say so in
   the risks, not in a footnote.
 - Never updating the plan. A stale tick list misleads worse than no plan.
+
+Next in the pipeline: `skills/code-review`.

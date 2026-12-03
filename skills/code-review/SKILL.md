@@ -79,3 +79,5 @@ the risk: a small literal change needs a look, not a checklist.
   a finding even when the code is right.
 - Rewriting the change in review comments. Point at the smallest fix; leave the rewrite to the
   author or a follow-up.
+
+Next in the pipeline: `skills/review-triage`.

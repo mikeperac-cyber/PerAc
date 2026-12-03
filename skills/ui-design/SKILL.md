@@ -83,3 +83,5 @@ in them (a copy fix, a colour token swap).
 - Choosing visual direction by adjectives. "Modern and clean" is not a decision; tokens are.
 - Ignoring what already exists. Reusing the project's components and tokens beats inventing a
   second visual language.
+
+Next in the pipeline: `skills/implementation-plan`.

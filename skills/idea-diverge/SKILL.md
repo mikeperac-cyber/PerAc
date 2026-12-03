@@ -71,3 +71,5 @@ Switch to C if <condition>.
 - Recommending the biggest option because it is "more correct". Correctness lives in the
   success criteria; a smaller change that meets them wins.
 - Diverging forever. Two rounds is plenty: generate, score, recommend, move on.
+
+Next in the pipeline: `skills/experiment-branch`.

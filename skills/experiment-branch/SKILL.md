@@ -79,3 +79,5 @@ attempt/a (learned: <one line>)
   rarely the shortcut it looks like.
 - Spiking in a scratch folder and shipping the spike. The winner still needs review and tests
   on the real branch.
+
+Next in the pipeline: `skills/design-contract`.

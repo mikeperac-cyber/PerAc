@@ -73,3 +73,5 @@ Use this shape, short enough to read in a minute:
   but the author.
 - Silently dropping a constraint the user cares about because it was inconvenient. Write it
   down and mark it hard; let the user decide to relax it.
+
+Next in the pipeline: `skills/idea-diverge`.

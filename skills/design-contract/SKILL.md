@@ -74,3 +74,5 @@ contract's value is proportional to how many places have to agree with it.
   they do not.
 - Letting the implementation drift from the written contract without updating it. Then the
   contract becomes a lie that misleads the next reader.
+
+Next in the pipeline: `skills/implementation-plan`.

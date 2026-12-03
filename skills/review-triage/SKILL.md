@@ -71,3 +71,5 @@ the cases where the claim needs checking.
 - Fixing a real finding silently and not saying so in the thread. The reviewer cannot check
   what they cannot see.
 - Letting an out-of-scope finding evaporate. File it, or it comes back.
+
+When a triaged decision changes the problem itself, go back to `skills/problem-frame`.

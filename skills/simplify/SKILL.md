@@ -75,3 +75,5 @@ is small — the risk of the change outweighs the gain.
 - Adding an abstraction while claiming to simplify. Extraction is the opposite move; make it a
   separate, justified change.
 - A giant simplification branch. Many small reviewed steps beat one large unreviewable diff.
+
+Next in the pipeline: `skills/code-review`.
