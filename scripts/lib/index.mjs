@@ -59,6 +59,30 @@ export function missing(assets, file = INDEX_FILE) {
     .filter((assetPath) => assetPath && !known.has(assetPath));
 }
 
+/**
+ * Harness names a row claims, or null when it claims none (any harness).
+ *
+ * The Harnesses column was decorative: `INDEX.md` said a skill was `claude`-only while
+ * `link.mjs --target codex` linked it anyway. Reading the cell here is what lets linking
+ * and doctor honour it, and check.mjs reject a name that is not a harness at all.
+ */
+export function harnessesFor(assetPath, file = INDEX_FILE) {
+  const row = rows(file).find((entry) => entry.path === assetPath);
+  if (!row) return null;
+  const cell = row.harnesses.trim();
+  if (!cell || cell === "—" || cell === "-") return null;
+  return cell
+    .split(",")
+    .map((name) => name.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+/** Whether one harness should link or check this asset (uncatalogued means anywhere). */
+export function supports(targetName, assetPath, file = INDEX_FILE) {
+  const claimed = harnessesFor(assetPath, file);
+  return claimed === null || claimed.includes(targetName);
+}
+
 /** Append one row, skipping a path that is already catalogued. Returns rows written. */
 export function appendRow({ type, name, path: assetPath, description, harnesses = "claude" }, file = INDEX_FILE) {
   if (hasPath(assetPath, file)) return 0;

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Check that the harness really points at this repo: no dangling links, no foreign
-// links, no copies that have silently drifted. Exit 1 on errors.
+// links, no copies that have silently drifted, MCP servers registered. Exit 1 on errors.
 //
 //   node scripts/doctor.mjs
 //   node scripts/doctor.mjs --target codex
@@ -8,15 +8,17 @@
 //   node scripts/doctor.mjs --backups
 import fs from "node:fs";
 import path from "node:path";
-import { root } from "./lib/workspace.mjs";
+import { root, readJson } from "./lib/workspace.mjs";
 import { names } from "./lib/catalog.mjs";
 import { linkState } from "./lib/link-state.mjs";
-import { baseFor, resolveAsset, target } from "./lib/harness-target.mjs";
+import { baseFor, resolveAsset, target, mcpConfig } from "./lib/harness-target.mjs";
+import * as catalogueIndex from "./lib/index.mjs";
 import { parseOrExit } from "./lib/cli.mjs";
 
 const SPEC = {
   name: "scripts/doctor.mjs",
-  summary: "Verify the harness wiring: links into the repo, copies that drifted, entries the repo does not know.",
+  summary:
+    "Verify the harness wiring: links into the repo, copies that drifted, entries the repo does not know, MCP registration.",
   flags: ["verbose", "backups"],
   options: {
     target: { label: "<claude|codex>", default: "claude" },
@@ -36,8 +38,6 @@ try {
   process.exit(1);
 }
 
-const errors = [];
-const warnings = [];
 /* ---------------------------------------------------------------- backups */
 
 // link.mjs --import and harness.mjs both leave timestamped backups behind; nothing
@@ -94,22 +94,29 @@ if (args.flags.backups) {
   process.exit(0);
 }
 
+const errors = [];
+const warnings = [];
 const linked = [];
 const missing = [];
+const skipped = [];
 
 // Each pair is a harness destination and the repo asset it should point at.
-const pairs = [
-  ...names("skill").map((name) => ({
-    label: `skills/${name}`,
-    repo: path.join(root, "skills", name),
-    ...resolveAsset(targetName, "skill", name, args.options.dest),
-  })),
-  ...names("agent").map((name) => ({
-    label: `agents/${name}.md`,
-    repo: path.join(root, "agents", `${name}.md`),
-    ...resolveAsset(targetName, "agent", name, args.options.dest),
-  })),
-];
+const pairs = [];
+for (const type of ["skill", "agent"]) {
+  for (const name of names(type)) {
+    const assetPath = type === "skill" ? `skills/${name}` : `agents/${name}.md`;
+    // The Harnesses column decides; an asset for another harness is not missing here.
+    if (!catalogueIndex.supports(targetName, assetPath)) {
+      skipped.push(assetPath);
+      continue;
+    }
+    pairs.push({
+      label: assetPath,
+      repo: path.join(root, assetPath),
+      ...resolveAsset(targetName, type, name, args.options.dest),
+    });
+  }
+}
 
 for (const pair of pairs) {
   const state = linkState(pair.dest, pair.repo);
@@ -139,6 +146,46 @@ for (const pair of pairs) {
       warnings.push(`${pair.label}: unrecognised state ${state.state}`);
   }
 }
+
+/* -------------------------------------------------------------------- mcp  */
+
+// MCP servers are registered in the harness config, not linked into a folder, so they
+// were the one asset type doctor never looked at.
+for (const name of names("mcp")) {
+  const assetPath = `mcp/${name}`;
+  if (!catalogueIndex.supports(targetName, assetPath)) continue;
+  const entry = path.join(root, assetPath, "dist", "index.js");
+  if (!fs.existsSync(entry)) {
+    warnings.push(`${assetPath}: not built — cd ${assetPath} && bun install && bun run build`);
+    continue;
+  }
+
+  let configFile;
+  try {
+    configFile = mcpConfig(targetName, args.options.dest);
+  } catch (error) {
+    warnings.push(`${assetPath}: ${error.message}`);
+    break;
+  }
+  const config = readJson(configFile, null);
+  if (config === null) {
+    missing.push(`${assetPath} -> ${configFile} does not exist`);
+    continue;
+  }
+  const registered = config.mcpServers?.[name];
+  if (!registered) {
+    warnings.push(`${assetPath}: not registered in ${configFile} — node scripts/mcp-test.mjs --register --apply`);
+    continue;
+  }
+  const commandArgs = Array.isArray(registered.args) ? registered.args : [];
+  if (!commandArgs.some((arg) => typeof arg === "string" && arg.startsWith(root + path.sep))) {
+    warnings.push(`${assetPath}: registered entry does not point into this repo`);
+    continue;
+  }
+  linked.push({ label: assetPath, target: configFile });
+}
+
+/* ----------------------------------------------------------------- foreign */
 
 // Entries in the harness that the repo does not know about.
 const foreign = [];
@@ -179,6 +226,10 @@ if (!fs.existsSync(destDir)) {
 if (missing.length) {
   console.log(`\nnot linked (${missing.length}):`);
   for (const item of missing) console.log(`  - ${item}`);
+}
+
+if (skipped.length) {
+  console.log(`\nnot for ${targetName} (${skipped.length}, per INDEX.md): ${skipped.join(", ")}`);
 }
 
 if (errors.length) {

@@ -12,7 +12,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { root, rel, exists, inside, descriptionOf } from "./lib/workspace.mjs";
-import { names } from "./lib/catalog.mjs";
+import { names, pathOf } from "./lib/catalog.mjs";
 import * as catalogueIndex from "./lib/index.mjs";
 import * as profiles from "./lib/profiles.mjs";
 import { baseFor, resolveAsset, target } from "./lib/harness-target.mjs";
@@ -52,23 +52,43 @@ try {
 /* ------------------------------------------------------------------ selection */
 
 function selection() {
-  const allSkills = names("skill");
-  const allAgents = names("agent");
-  if (!args.options.profile) return { label: "everything", skills: allSkills, agents: allAgents };
+  let label = "everything";
+  let chosenSkills = names("skill");
+  let chosenAgents = names("agent");
 
-  let profile;
-  try {
-    profile = profiles.load(args.options.profile);
-  } catch (error) {
-    fail(error.message);
+  if (args.options.profile) {
+    let profile;
+    try {
+      profile = profiles.load(args.options.profile);
+    } catch (error) {
+      fail(error.message);
+    }
+    const broken = profiles.unknown(profile);
+    if (broken.length) fail(`profiles/${args.options.profile}.json references missing asset(s): ${broken.join(", ")}`);
+    label = `profile ${args.options.profile}`;
+    chosenSkills = profiles.select(profile, "skill");
+    chosenAgents = profiles.select(profile, "agent");
   }
-  const broken = profiles.unknown(profile);
-  if (broken.length) fail(`profiles/${args.options.profile}.json references missing asset(s): ${broken.join(", ")}`);
+
+  // A row's Harnesses column says where an asset belongs; the rest is skipped here
+  // rather than linked into a harness that cannot load it.
+  const keep = (type, picked) => {
+    const kept = [];
+    const skipped = [];
+    for (const name of picked) {
+      if (catalogueIndex.supports(targetName, pathOf(type, name))) kept.push(name);
+      else skipped.push(name);
+    }
+    return { kept, skipped };
+  };
+  const skills = keep("skill", chosenSkills);
+  const agents = keep("agent", chosenAgents);
 
   return {
-    label: `profile ${args.options.profile}`,
-    skills: profiles.select(profile, "skill"),
-    agents: profiles.select(profile, "agent"),
+    label,
+    skills: skills.kept,
+    agents: agents.kept,
+    skipped: [...skills.skipped, ...agents.skipped],
   };
 }
 
@@ -142,6 +162,11 @@ function runLink() {
   }));
   console.log(`linking ${chosen.label} -> ${destDir} (${targetName})\n`);
   report(rows);
+  if (chosen.skipped.length) {
+    console.log(
+      `\nskipped (INDEX.md does not list them for ${targetName}): ${chosen.skipped.join(", ")}`,
+    );
+  }
 }
 
 /* ------------------------------------------------------------------- import   */

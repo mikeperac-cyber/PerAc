@@ -9,6 +9,14 @@ import path from "node:path";
 
 export class TargetError extends Error {}
 
+/**
+ * Claude keeps registered MCP servers beside its config directory, in ~/.claude.json —
+ * not inside ~/.claude, which is why this takes the base and looks at its parent.
+ */
+function claudeMcps(base) {
+  return path.join(path.dirname(base), ".claude.json");
+}
+
 /** The layout every file-based harness uses: skills/<name> and agents/<name>.md. */
 export function standardAsset(base, type, name) {
   if (type === "skill") return path.join(base, "skills", name);
@@ -22,6 +30,8 @@ export const TARGETS = {
     root: () => path.join(os.homedir(), ".claude"),
     // Where one asset of a linkable type goes under a harness root.
     asset: standardAsset,
+    // Where registered MCP servers live, or null when the harness is not JSON.
+    mcps: claudeMcps,
     settings: (base) => path.join(base, "settings.json"),
     instructions: null,
     sample: {
@@ -33,6 +43,8 @@ export const TARGETS = {
     name: "codex",
     root: () => path.join(os.homedir(), ".codex"),
     asset: standardAsset,
+    // Codex keeps MCP servers in config.toml, which this repo does not rewrite.
+    mcps: null,
     settings: null,
     // Project instructions live in the project being worked on, not in ~/.codex.
     instructions: () => path.resolve("AGENTS.md"),
@@ -63,6 +75,19 @@ export function resolveAsset(targetName, type, assetName, baseOverride) {
   const dest = harness.asset(base, type, assetName);
   if (!dest) throw new TargetError(`${targetName} has no place for ${type} assets`);
   return { target: harness.name, base, dest, dir: type === "skill" };
+}
+
+/**
+ * The file where this harness keeps registered MCP servers. --dest names that file
+ * directly, since a JSON config is not a directory. Codex has none: it is TOML.
+ */
+export function mcpConfig(targetName, fileOverride) {
+  const harness = target(targetName);
+  if (fileOverride) return path.resolve(fileOverride);
+  if (!harness.mcps) {
+    throw new TargetError(`${targetName} registers MCP servers in config.toml — add the printed [mcp_servers.<name>] block by hand`);
+  }
+  return harness.mcps(harness.root());
 }
 
 /** The harness root for this run, honouring --dest. */

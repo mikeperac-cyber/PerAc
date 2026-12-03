@@ -8,15 +8,18 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { root, readJson, mcps } from "./lib/workspace.mjs";
+import { root, rel, readJson, mcps } from "./lib/workspace.mjs";
+import { mcpConfig } from "./lib/harness-target.mjs";
 import { parseOrExit } from "./lib/cli.mjs";
 
 const SPEC = {
   name: "scripts/mcp-test.mjs",
-  summary: "Handshake every MCP server in mcp/ and report its tools.",
+  summary: "Handshake every MCP server in mcp/, report its tools, and register it with a harness.",
+  flags: ["register", "apply"],
   options: {
     timeout: { label: "<ms>", default: "15000" },
-    write: { label: "<file>" },
+    target: { label: "<claude|codex>", default: "claude" },
+    dest: { label: "<path>" },
   },
   names: ["server"],
   variadic: true,
@@ -24,7 +27,7 @@ const SPEC = {
 
 const args = parseOrExit(process.argv.slice(2), SPEC);
 const timeoutMs = Number(args.options.timeout);
-const writeTo = args.options.write;
+const registering = args.flags.register;
 const requested = args.positionals;
 
 const names = requested.length ? requested : mcps();
@@ -119,20 +122,54 @@ for (const result of results) {
   }
 }
 
-if (writeTo) {
-  const file = path.resolve(writeTo);
+if (registering) {
+  // Register through the harness map instead of naming a file: `--write .mcp.json`
+  // wrote a stray config that no harness read, and doctor never checked it.
+  let file;
+  try {
+    file = mcpConfig(args.options.target, args.options.dest);
+  } catch (error) {
+    console.error(`\nerror: ${error.message}`);
+    console.error("\nCodex block for ~/.codex/config.toml:");
+    for (const result of results) {
+      if (result.error) continue;
+      console.error(`\n[mcp_servers.${result.name}]`);
+      console.error(`command = ${JSON.stringify(process.execPath)}`);
+      console.error(`args = [${JSON.stringify(path.join(root, "mcp", result.name, "dist", "index.js"))}]`);
+    }
+    process.exit(1);
+  }
+
   const existing = readJson(file, {});
   const servers = { ...(existing.mcpServers ?? {}) };
+  const added = [];
   for (const result of results) {
     if (result.error) continue;
     servers[result.name] = {
       command: process.execPath,
       args: [path.join(root, "mcp", result.name, "dist", "index.js")],
     };
+    added.push(result.name);
   }
-  const next = { ...existing, mcpServers: servers };
-  fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`);
-  console.log(`\nwrote ${Object.keys(servers).length} server(s) to ${file}`);
+  if (added.length === 0) {
+    console.log("\nnothing to register: no server passed the handshake");
+    process.exit(1);
+  }
+
+  console.log(`\n${added.length} server(s) for ${file}: ${added.join(", ")}`);
+  if (!args.flags.apply) {
+    console.log("dry run — add --apply to write (a timestamped .bak is kept)");
+    process.exit(0);
+  }
+
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  if (fs.existsSync(file)) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    fs.copyFileSync(file, `${file}.bak-${stamp}`);
+    console.log(`backup: ${path.basename(file)}.bak-${stamp}`);
+  }
+  fs.writeFileSync(file, `${JSON.stringify({ ...existing, mcpServers: servers }, null, 2)}\n`);
+  console.log(`wrote ${file}${file.startsWith(root) ? ` (${rel(file)} — keep it local, do not commit)` : ""}`);
 }
 
 if (failures) {

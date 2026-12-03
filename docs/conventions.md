@@ -47,6 +47,20 @@ MCP servers have no frontmatter; identity comes from `package.json` (`name`,
 Plugins (`plugins/<name>/plugin.json`) carry `name`, `version`, `description`, plus
 lists of the skills, agents and MCP servers they bundle, using repo-relative paths.
 
+## Harnesses
+
+The last `INDEX.md` column says which harnesses load an asset:
+
+- `—` (or an empty cell) — any harness, including one added later.
+- `claude, codex` — only those two.
+
+`link.mjs` skips an asset the target does not claim (and says so), `doctor.mjs` does not
+report it as missing, and `check.mjs` rejects a name that is not a harness in
+`scripts/lib/harness-target.mjs`. A `plugin.json` `harnesses` list means the same thing.
+
+Mark an asset for one harness only when it depends on that harness's tools or file
+layout — an ordinary prose skill belongs to every harness.
+
 ## Versioning
 
 - `plugin.json` and MCP `package.json` use semver. Bump when the tool's behaviour or
@@ -71,20 +85,23 @@ reading of the workspace:
 | --- | --- |
 | `workspace.mjs` | repo root, asset listing, frontmatter, JSON |
 | `catalog.mjs` | what an asset type is, whether a name exists, its path and description |
-| `index.mjs` | INDEX.md rows, exact path membership, appending a row |
+| `index.mjs` | INDEX.md rows, exact path membership, which harnesses a row claims, appending a row |
 | `profiles.mjs` | which assets a profile selects, which references are broken |
-| `harness-target.mjs` | where each harness keeps skills, agents and config |
+| `harness-target.mjs` | where each harness keeps skills, agents, config and MCP servers |
 | `link-state.mjs` | what is actually at a harness link path |
 | `cli.mjs` | argv parsing, usage text and usage errors |
 
 A script declares its flags beside its logic and imports these; it does not carry a
-private copy. Unit tests live in `scripts/lib/tests/` and run with
-`node --test scripts/lib/tests`.
+private copy. Unit tests live in `scripts/lib/tests/` for these modules and in
+`scripts/tests/` for the scripts themselves; run both with
+`node --test scripts/lib/tests scripts/tests`.
 
 ## INDEX.md
 
-Every skill, agent, MCP server and plugin gets a row in `INDEX.md`. `scripts/check.mjs`
-reports anything missing; `scripts/new.mjs` adds the row for you.
+Every skill, agent, MCP server, plugin, profile and eval task gets a row in `INDEX.md`.
+`scripts/check.mjs` reports anything missing; `scripts/new.mjs` adds the row for you.
+A skill names the next step in the pipeline by path (`skills/idea-diverge`) so a rename
+is caught by the checker instead of breaking the chain silently.
 
 ## Profiles and evals
 

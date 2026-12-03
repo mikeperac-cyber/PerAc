@@ -6,14 +6,19 @@ on:
 
 jobs:
   validate:
-    name: validate workspace
-    runs-on: ubuntu-latest
+    name: validate workspace (${{ matrix.os }})
+    # Windows is where symlinks fall back to copies, so link and doctor need it too.
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node --test scripts/lib/tests
+      - run: node --test scripts/lib/tests scripts/tests
       - run: node scripts/check.mjs
       - run: node scripts/evals.mjs --check
 

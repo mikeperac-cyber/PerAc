@@ -66,3 +66,60 @@ test("doctor --backups shows a literal suffix when the name has no timestamp", (
     fs.rmSync(dest, { recursive: true, force: true });
   }
 });
+
+test("link --apply into a temporary harness, then doctor passes", () => {
+  const dest = fresh();
+  try {
+    const linked = run("scripts/link.mjs", "--dest", dest, "--apply");
+    assert.equal(linked.status, 0, linked.stderr);
+    assert.ok(fs.existsSync(path.join(dest, "skills", "librarian")));
+
+    const doctor = run("scripts/doctor.mjs", "--dest", dest);
+    assert.equal(doctor.status, 0, doctor.stderr);
+    assert.match(doctor.stdout, /healthy link/);
+  } finally {
+    fs.rmSync(dest, { recursive: true, force: true });
+  }
+});
+
+test("doctor fails on a copy that drifted from the repo", () => {
+  const dest = fresh();
+  try {
+    const linked = run("scripts/link.mjs", "--dest", dest, "--apply");
+    assert.equal(linked.status, 0, linked.stderr);
+
+    const copy = path.join(dest, "skills", "librarian");
+    unlinkOnly(copy);
+    fs.cpSync(path.join(repo, "skills", "librarian"), copy, { recursive: true });
+    fs.appendFileSync(path.join(copy, "SKILL.md"), "\nlocal edit\n");
+
+    const doctor = run("scripts/doctor.mjs", "--dest", dest);
+    assert.equal(doctor.status, 1);
+    assert.match(doctor.stderr, /drifted/);
+  } finally {
+    fs.rmSync(dest, { recursive: true, force: true });
+  }
+});
+
+test("a profile links only what it lists", () => {
+  const dest = fresh();
+  try {
+    const linked = run("scripts/link.mjs", "--profile", "web", "--dest", dest, "--apply");
+    assert.equal(linked.status, 0, linked.stderr);
+    assert.deepEqual(fs.readdirSync(path.join(dest, "skills")), ["librarian"]);
+  } finally {
+    fs.rmSync(dest, { recursive: true, force: true });
+  }
+});
+
+test("registering without --apply writes no config", () => {
+  const dir = fresh();
+  try {
+    const file = path.join(dir, "config.json");
+    const result = run("scripts/mcp-test.mjs", "--register", "--dest", file);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.existsSync(file), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
