@@ -58,6 +58,7 @@ node --test scripts/lib/tests scripts/tests   # unit + integration tests
 Anything starting with `_` (such as `skills/_template/`) is skipped by the checker and
 is not linked into a harness.
 
-See [docs/conventions.md](docs/conventions.md) for naming and frontmatter rules, and
+An agent working **in** this repo should read [AGENTS.md](AGENTS.md) first. See
+[docs/conventions.md](docs/conventions.md) for naming and frontmatter rules,
 [docs/harness-setup.md](docs/harness-setup.md) for the linking, profile and merge flow, and
 [evals/README.md](evals/README.md) for how an asset proves it helps.
