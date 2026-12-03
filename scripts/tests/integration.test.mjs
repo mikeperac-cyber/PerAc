@@ -112,6 +112,17 @@ test("a profile links only what it lists", () => {
   }
 });
 
+test("doctor --backups reports an empty target and exits clean", () => {
+  const dest = fresh();
+  try {
+    const doctor = run("scripts/doctor.mjs", "--dest", dest, "--backups");
+    assert.equal(doctor.status, 0, doctor.stderr);
+    assert.match(doctor.stdout, /no backups/);
+  } finally {
+    fs.rmSync(dest, { recursive: true, force: true });
+  }
+});
+
 test("registering without --apply writes no config", () => {
   const dir = fresh();
   try {
