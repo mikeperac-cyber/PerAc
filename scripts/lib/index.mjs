@@ -10,7 +10,15 @@ import path from "node:path";
 import { root } from "./workspace.mjs";
 
 export const INDEX_FILE = path.join(root, "INDEX.md");
-const FALLBACK = ["| Type | Name | Path | What it's for | Harnesses |", "| --- | --- | --- | --- | --- |"];
+const FALLBACK = [
+  "| Type | Name | Path | What it's for | Harnesses | Status |",
+  "| --- | --- | --- | --- | --- | --- |",
+];
+
+// An asset that earns its context is active; one being tried is trial; one on the way
+// out is deprecated. Without a state, retiring meant deleting, and the 111 assets no
+// transcript mentions had only "delete" as an answer.
+export const STATUSES = ["active", "trial", "deprecated"];
 
 /** Split a table row on unescaped pipes; `\|` inside a description stays one cell. */
 function cellsOf(line) {
@@ -33,6 +41,8 @@ export function parse(text) {
       path: cells[2],
       description: cells[3] ?? "",
       harnesses: cells[4] ?? "",
+      // A row written before the column existed is active, not unclassifiable.
+      status: cells[5] ?? "active",
     });
   }
   return rows;
@@ -77,6 +87,12 @@ export function harnessesFor(assetPath, file = INDEX_FILE) {
     .filter(Boolean);
 }
 
+/** The Status cell for this asset, or null when the catalogue has no such row. */
+export function statusFor(assetPath, file = INDEX_FILE) {
+  const row = rows(file).find((entry) => entry.path === assetPath);
+  return row ? row.status : null;
+}
+
 /** Whether one harness should link or check this asset (uncatalogued means anywhere). */
 export function supports(targetName, assetPath, file = INDEX_FILE) {
   const claimed = harnessesFor(assetPath, file);
@@ -84,12 +100,15 @@ export function supports(targetName, assetPath, file = INDEX_FILE) {
 }
 
 /** Append one row, skipping a path that is already catalogued. Returns rows written. */
-export function appendRow({ type, name, path: assetPath, description, harnesses = "claude" }, file = INDEX_FILE) {
+export function appendRow(
+  { type, name, path: assetPath, description, harnesses = "claude", status = "active" },
+  file = INDEX_FILE,
+) {
   if (hasPath(assetPath, file)) return 0;
   const clean = String(description ?? "TODO: one sentence on what this is and when to use it.")
     .replace(/\r?\n/g, " ")
     .replace(/\|/g, "\\|");
-  const row = `| ${type} | ${name} | ${assetPath} | ${clean} | ${harnesses} |`;
+  const row = `| ${type} | ${name} | ${assetPath} | ${clean} | ${harnesses} | ${status} |`;
   const current = read(file) || `${FALLBACK.join("\n")}\n`;
   const next = current.endsWith("\n") ? `${current}${row}\n` : `${current}\n${row}\n`;
   fs.writeFileSync(file, next);

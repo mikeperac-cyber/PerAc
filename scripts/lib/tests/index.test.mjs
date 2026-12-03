@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { parse, hasPath, missing, appendRow } from "../index.mjs";
+import { parse, hasPath, missing, appendRow, statusFor } from "../index.mjs";
 
 const TABLE = [
   "# Index",
@@ -24,7 +24,24 @@ test("parses rows and ignores the header and the separator", () => {
     path: "skills/search",
     description: "Search things",
     harnesses: "claude",
+    // A row written before the Status column existed is active, not unclassifiable.
+    status: "active",
   });
+});
+
+test("reads the Status cell, and a row without one is active", () => {
+  const text = [
+    "| Type | Name | Path | What it's for | Harnesses | Status |",
+    "| --- | --- | --- | --- | --- | --- |",
+    "| skill | old | skills/old | Use when old. | claude | deprecated |",
+  ].join("\n");
+  assert.equal(parse(TABLE)[0].status, "active");
+  assert.equal(parse(text)[0].status, "deprecated");
+
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "perac-index-")), "INDEX.md");
+  fs.writeFileSync(file, text);
+  assert.equal(statusFor("skills/old", file), "deprecated");
+  assert.equal(statusFor("skills/absent", file), null);
 });
 
 test("unescapes a pipe inside a description", () => {
@@ -53,4 +70,8 @@ test("appendRow writes once and skips an existing path", () => {
   assert.equal(appendRow({ type: "agent", name: "critic", path: "agents/critic", description: "dupe" }, file), 0);
   const row = parse(fs.readFileSync(file, "utf8")).find((entry) => entry.path === "agents/critic");
   assert.equal(row.description, "Reviews a | diff");
+  assert.equal(row.status, "active");
+
+  appendRow({ type: "agent", name: "trial", path: "agents/trial", description: "Trial", status: "trial" }, file);
+  assert.equal(parse(fs.readFileSync(file, "utf8")).find((entry) => entry.path === "agents/trial").status, "trial");
 });

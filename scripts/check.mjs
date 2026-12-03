@@ -20,6 +20,7 @@ import * as evidence from "./lib/evidence.mjs";
 const quiet = process.argv.includes("--quiet");
 const indexFile = path.join(root, "INDEX.md");
 const listed = new Set(catalogueIndex.rows().map((row) => row.path));
+const indexRows = new Map(catalogueIndex.rows().map((row) => [row.path, row]));
 
 // Only the total is printed; the rules below validate the rows themselves.
 const assetCount =
@@ -277,6 +278,32 @@ function evalEvidence() {
   }
 }
 
+function statuses() {
+  // Retiring an asset used to mean deleting it. A Status column makes that reversible,
+  // which only helps if a deprecated asset is not still pulled in by a profile.
+  for (const row of catalogueIndex.rows()) {
+    if (!catalogueIndex.STATUSES.includes(row.status)) {
+      ctx.problems.push(
+        `INDEX.md row for ${row.path}: unknown status "${row.status}" — expected ${catalogueIndex.STATUSES.join(", ")}`,
+      );
+    }
+  }
+  const keys = { skills: "skill", agents: "agent", mcp: "mcp" };
+  for (const file of list("profiles", "file").filter((entry) => entry.endsWith(".json"))) {
+    const profile = readJson(path.join(root, "profiles", file));
+    for (const [key, type] of Object.entries(keys)) {
+      for (const name of Array.isArray(profile?.[key]) ? profile[key] : []) {
+        if (name === "*") continue;
+        const assetPath = pathOf(type, name);
+        // indexRows is the same row lookup statusFor does, without re-reading the table.
+        if (indexRows.get(assetPath)?.status === "deprecated") {
+          ctx.problems.push(`profiles/${file}: selects ${assetPath}, which is deprecated — remove it from the profile`);
+        }
+      }
+    }
+  }
+}
+
 /* ------------------------------------------------------------------ runner */
 
 const rules = [
@@ -289,6 +316,7 @@ const rules = [
   ["eval tasks", evalTasks],
   ["eval evidence", evalEvidence],
   ["cross-references", crossReferences],
+  ["status", statuses],
   ["secrets", secrets],
   ["machine paths", machinePaths],
   ["local overrides", localOverrides],
