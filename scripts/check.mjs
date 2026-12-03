@@ -21,17 +21,11 @@ const quiet = process.argv.includes("--quiet");
 const indexFile = path.join(root, "INDEX.md");
 const listed = new Set(catalogueIndex.rows().map((row) => row.path));
 
-const catalogue = [
-  ...["skill", "agent", "mcp", "plugin"].flatMap((type) =>
-    names(type).map((name) => ({ type, name, path: pathOf(type, name) })),
-  ),
-  ...list("profiles", "file")
-    .filter((file) => file.endsWith(".json"))
-    .map((file) => ({ type: "profile", name: file.replace(/\.json$/, ""), path: `profiles/${file}` })),
-  ...list("evals/tasks", "file")
-    .filter((file) => file.endsWith(".md"))
-    .map((file) => ({ type: "eval", name: file.replace(/\.md$/, ""), path: `evals/tasks/${file}` })),
-];
+// Only the total is printed; the rules below validate the rows themselves.
+const assetCount =
+  ["skill", "agent", "mcp", "plugin"].reduce((total, type) => total + names(type).length, 0) +
+  list("profiles", "file").filter((file) => file.endsWith(".json")).length +
+  list("evals/tasks", "file").filter((file) => file.endsWith(".md")).length;
 
 const ctx = {
   problems: [],
@@ -164,21 +158,13 @@ function evalTasks() {
 }
 
 function secrets() {
-  // Scans what the repo ships. references/ holds vendored material, not assets.
+  // Scans what the repo ships (walkRepo already skips references/, which is vendored).
   const SECRET = /(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|xox[baprs]-[A-Za-z0-9-]{10,})/;
-  const SKIP_DIRS = new Set(["node_modules", "dist", ".git", ".freebuff", "references"]);
-  const walk = (dir) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (entry.name.startsWith(".") && entry.name !== ".github") continue;
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name)) walk(full);
-      } else if (/\.(md|json|jsonc|mjs|js|ts|yml|yaml|sh|ps1)$/.test(entry.name)) {
-        if (SECRET.test(fs.readFileSync(full, "utf8"))) ctx.problems.push(`${rel(full)}: looks like a committed credential`);
-      }
-    }
-  };
-  walk(root);
+  const SCANNED = /\.(md|json|jsonc|mjs|js|ts|yml|yaml|sh|ps1)$/;
+  walkRepo((full, name) => {
+    if (!SCANNED.test(name)) return;
+    if (SECRET.test(fs.readFileSync(full, "utf8"))) ctx.problems.push(`${rel(full)}: looks like a committed credential`);
+  });
 }
 
 function envFiles() {
@@ -211,16 +197,16 @@ function harnesses() {
   }
 }
 
-// Text the machine-path rules read. Both walk the repo once, skipping build output.
-const TEXT_FILES = /\.(md|json|jsonc|mjs|js|ts|yml|yaml|sh|ps1|toml|txt)$/;
+// One walk of the shipped files for every rule below: build output and vendored
+// references are skipped once, here, rather than again inside each rule.
+const SCAN_SKIP = new Set(["node_modules", "dist", ".git", ".freebuff", "references"]);
 function walkRepo(visit) {
-  const skip = new Set(["node_modules", "dist", ".git", ".freebuff", "references"]);
   const walk = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       if (entry.name.startsWith(".") && entry.name !== ".github") continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (!skip.has(entry.name)) walk(full);
+        if (!SCAN_SKIP.has(entry.name)) walk(full);
       } else {
         visit(full, entry.name);
       }
@@ -228,6 +214,9 @@ function walkRepo(visit) {
   };
   walk(root);
 }
+
+// Text the machine-path rule reads.
+const TEXT_FILES = /\.(md|json|jsonc|mjs|js|ts|yml|yaml|sh|ps1|toml|txt)$/;
 
 function machinePaths() {
   // conventions.md promises no machine-specific absolute paths, but nothing read them.
@@ -317,13 +306,13 @@ for (const [name, run] of rules) {
 
 if (ctx.problems.length > 0) {
   for (const problem of ctx.problems) console.error(`✗ ${problem}`);
-  console.error(`\n${ctx.problems.length} problem(s) in ${catalogue.length} asset(s).`);
+  console.error(`\n${ctx.problems.length} problem(s) in ${assetCount} asset(s).`);
   process.exit(1);
 }
 
 if (!quiet) {
   for (const warning of ctx.warnings) console.warn(`! ${warning}`);
-  console.log(`✓ ${catalogue.length} asset(s) valid${ctx.warnings.length ? `, ${ctx.warnings.length} warning(s)` : ""}`);
+  console.log(`✓ ${assetCount} asset(s) valid${ctx.warnings.length ? `, ${ctx.warnings.length} warning(s)` : ""}`);
   // The evidence gap is a standing state, not a problem: one line, at the end.
   for (const note of ctx.notes) console.log(`\n${note}`);
 }
