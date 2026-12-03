@@ -1,0 +1,53 @@
+// The commands themselves: the entry point, the commands the docs tell you to run, and
+// the machine-readable output a hook or editor reads.
+//
+// A stale command in the README is otherwise found only when someone tries it, and
+// check.mjs was the one command with no machine-readable form.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+function run(...args) {
+  return spawnSync(process.execPath, args, { cwd: repo, encoding: "utf8" });
+}
+
+test("every command the README shows exists", () => {
+  const readme = fs.readFileSync(path.join(repo, "README.md"), "utf8");
+  const commands = [...readme.matchAll(/node (scripts\/[a-z-]+\.mjs)/g)].map((match) => match[1]);
+  assert.ok(commands.length > 0, "the README should show the commands");
+  for (const command of new Set(commands)) {
+    assert.ok(fs.existsSync(path.join(repo, command)), `README shows ${command}, which does not exist`);
+  }
+});
+
+test("bin/perac lists the commands and refuses an unknown one", () => {
+  const listed = run("bin/perac", "--list");
+  assert.equal(listed.status, 0, listed.stderr);
+  for (const script of ["check.mjs", "doctor.mjs", "link.mjs"]) {
+    assert.match(listed.stdout, new RegExp(script.replace(".", "\\.")));
+  }
+
+  const unknown = run("bin/perac", "nope");
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /unknown command "nope"/);
+});
+
+test("bin/perac runs a command with its own flags", () => {
+  const result = run("bin/perac", "doctor", "--backups", "--dest", path.join(repo, "does-not-exist"));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no backups/);
+});
+
+test("check --json reports the same verdict as a machine-readable object", () => {
+  const result = run("scripts/check.mjs", "--json");
+  const report = JSON.parse(result.stdout);
+  assert.equal(typeof report.ok, "boolean");
+  assert.ok(Array.isArray(report.problems));
+  assert.equal(report.ok, report.problems.length === 0);
+  assert.equal(result.status, report.ok ? 0 : 1);
+});

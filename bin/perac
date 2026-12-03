@@ -1,0 +1,41 @@
+#!/usr/bin/env node
+// One entry point: `node bin/perac check` instead of remembering eight script paths.
+//
+// The scripts keep their own spec, flags and --help; this only maps a name to the
+// script and hands over the rest of the arguments unchanged.
+
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, "..");
+
+const COMMANDS = {
+  new: "new.mjs",
+  check: "check.mjs",
+  link: "link.mjs",
+  doctor: "doctor.mjs",
+  harness: "harness.mjs",
+  "mcp-test": "mcp-test.mjs",
+  usage: "usage.mjs",
+  evals: "evals.mjs",
+};
+
+const [command, ...rest] = process.argv.slice(2);
+if (!command || command === "--help" || command === "-h" || command === "--list") {
+  console.log("usage: node bin/perac <command> [args...]\n");
+  for (const [name, script] of Object.entries(COMMANDS)) {
+    console.log(`  ${name.padEnd(9)} node scripts/${script}`);
+  }
+  process.exit(command ? 0 : 1);
+}
+
+const script = COMMANDS[command];
+if (!script) {
+  console.error(`error: unknown command "${command}" — expected ${Object.keys(COMMANDS).join(", ")}`);
+  process.exit(1);
+}
+
+const result = spawnSync(process.execPath, [path.join(root, "scripts", script), ...rest], { stdio: "inherit" });
+process.exit(result.status ?? 1);
