@@ -7,12 +7,13 @@ on:
 jobs:
   validate:
     name: validate workspace (${{ matrix.os }})
-    # Windows is where symlinks fall back to copies, so link and doctor need it too.
+    # Windows is where symlinks fall back to copies, and macOS is where the POSIX
+    # symlink branch runs on the platform it is most likely to be used from.
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
