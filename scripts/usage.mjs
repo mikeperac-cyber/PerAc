@@ -6,6 +6,7 @@
 //   node scripts/usage.mjs --days 30
 //   node scripts/usage.mjs --source codex
 //   node scripts/usage.mjs --unused
+//   node scripts/usage.mjs --deprecated
 //   node scripts/usage.mjs --json
 import fs from "node:fs";
 import os from "node:os";
@@ -18,7 +19,7 @@ import { parseOrExit } from "./lib/cli.mjs";
 const SPEC = {
   name: "scripts/usage.mjs",
   summary: "Report which skills and agents the session logs mention (heuristic).",
-  flags: ["json", "unused"],
+  flags: ["json", "unused", "deprecated"],
   options: {
     days: { label: "<n>", default: "0" },
     source: { label: "<claude|codex|all>", default: "all" },
@@ -44,7 +45,8 @@ const SOURCES = {
   },
 };
 
-if (!SOURCES[source]) {
+// "all" is not a key in SOURCES; rejecting it made the default value an error.
+if (source !== "all" && !SOURCES[source]) {
   console.error(`error: unknown source "${source}" — expected ${Object.keys(SOURCES).join(", ")} or all`);
   process.exit(1);
 }
@@ -122,6 +124,47 @@ for (const file of files) {
 const rows = [...stats.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 const date = (time) => (time ? new Date(time).toISOString().slice(0, 10) : "—");
 const unused = targets.filter(([type, name]) => !stats.has(`${type}:${name}`));
+
+if (args.flags.deprecated) {
+  // Deprecation is a decision the Status column records; this is whether the asset is
+  // still earning its place, so retiring stays reversible instead of a deletion.
+  const deprecated = targets
+    .map(([type, name]) => ({
+      type,
+      name,
+      asset: type === "skill" ? `skills/${name}` : `agents/${name}.md`,
+    }))
+    .filter((item) => catalogueIndex.statusFor(item.asset) === "deprecated")
+    .map((item) => ({ ...item, usage: stats.get(`${item.type}:${item.name}`) ?? null }));
+
+  if (args.flags.json) {
+    console.log(
+      JSON.stringify(
+        {
+          scannedFiles: files.length,
+          scannedLines: lines,
+          deprecated: deprecated.map((item) => ({ asset: item.asset, hits: item.usage?.count ?? 0, last: date(item.usage?.last ?? 0) })),
+        },
+        null,
+        2,
+      ),
+    );
+    process.exit(0);
+  }
+  console.log(`scanned ${files.length} transcript file(s) from ${source}, ${lines} line(s)\n`);
+  if (deprecated.length === 0) {
+    console.log("no asset is marked deprecated in INDEX.md");
+    process.exit(0);
+  }
+  for (const item of deprecated) {
+    const last = item.usage ? date(item.usage.last) : "never mentioned";
+    console.log(`  ${item.asset.padEnd(32)} ${String(item.usage?.count ?? 0).padStart(5)} hit(s)  ${last}`);
+  }
+  console.log(
+    "\nan asset still in use is worth un-deprecating instead of removing; nothing is deleted here.",
+  );
+  process.exit(0);
+}
 
 if (unusedOnly) {
   // "Never mentioned" only means something next to the rest of the evidence: an asset
