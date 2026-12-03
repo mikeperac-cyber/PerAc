@@ -1,6 +1,7 @@
 ---
 name: problem-frame
 description: Use when a request is vague, overloaded or already assumes a solution — turn it into a problem statement with constraints, success criteria and explicit non-goals before any design or code.
+evals: none
 ---
 
 # Problem framing

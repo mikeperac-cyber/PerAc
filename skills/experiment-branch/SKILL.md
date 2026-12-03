@@ -1,6 +1,7 @@
 ---
 name: experiment-branch
 description: Use when the best approach is unclear and wrong guesses are expensive — run parallel attempt branches in git worktrees or scratch folders, compare them on the same criteria, keep the winner and delete the losers.
+evals: none
 ---
 
 # Experiment branching

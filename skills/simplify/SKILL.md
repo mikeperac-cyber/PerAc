@@ -1,6 +1,7 @@
 ---
 name: simplify
 description: Use when code works but is harder to change than it should be — remove accidental complexity in small verified steps and prove behaviour is unchanged instead of rewriting.
+evals: none
 ---
 
 # Simplify

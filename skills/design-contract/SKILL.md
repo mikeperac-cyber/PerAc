@@ -1,6 +1,7 @@
 ---
 name: design-contract
 description: Use when adding or changing a boundary other code depends on — pin down the API, data shapes, error behaviour and ownership before writing the implementation.
+evals: none
 ---
 
 # Design contract

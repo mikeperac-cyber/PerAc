@@ -1,6 +1,7 @@
 ---
 name: ui-design
 description: Use when a screen, flow or component must be designed before it is built — specify layout, states, copy and interaction so implementation has no open visual questions.
+evals: none
 ---
 
 # UI design

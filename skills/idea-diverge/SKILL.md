@@ -1,6 +1,7 @@
 ---
 name: idea-diverge
 description: Use when a direction is chosen too early or the obvious approach feels weak — generate several genuinely different candidate approaches, score them against the real constraints, and recommend one with its trade-offs.
+evals: none
 ---
 
 # Idea divergence

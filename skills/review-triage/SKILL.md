@@ -1,6 +1,7 @@
 ---
 name: review-triage
 description: Use when you receive review feedback or a pile of findings — verify each claim, fix what is real, push back with evidence on what is not, and leave a record of the decisions.
+evals: none
 ---
 
 # Review triage

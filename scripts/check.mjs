@@ -310,6 +310,24 @@ function statuses() {
   }
 }
 
+function evalCoverage() {
+  // An asset needs a way to prove it helps: a result, a task, or a written waiver.
+  // The fifteen without a task were invisible: nothing failed, so nothing was decided.
+  const recorded = evidence.assetPaths();
+  const tasked = evidence.taskedAssets();
+  for (const type of ["skill", "agent"]) {
+    for (const name of names(type)) {
+      const assetPath = pathOf(type, name);
+      if (recorded.has(assetPath) || tasked.has(assetPath)) continue;
+      const entry = type === "skill" ? path.join(root, "skills", name, "SKILL.md") : path.join(root, "agents", `${name}.md`);
+      if (String(frontmatter(entry)?.evals ?? "").trim().toLowerCase() === "none") continue;
+      ctx.problems.push(
+        `${assetPath}: no eval task, result or waiver — add evals/tasks/<name>.md, or "evals: none" in the frontmatter`,
+      );
+    }
+  }
+}
+
 /* ------------------------------------------------------------------ runner */
 
 const rules = [
@@ -323,6 +341,7 @@ const rules = [
   ["eval evidence", evalEvidence],
   ["cross-references", crossReferences],
   ["status", statuses],
+  ["eval coverage", evalCoverage],
   ["secrets", secrets],
   ["machine paths", machinePaths],
   ["local overrides", localOverrides],

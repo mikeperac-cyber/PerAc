@@ -1,6 +1,7 @@
 ---
 name: code-review
 description: Use when reviewing a diff, branch or pull request before merge — find correctness, security and design problems, verify them against the code, and report them ordered by impact.
+evals: none
 ---
 
 # Code review

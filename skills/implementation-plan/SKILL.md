@@ -1,6 +1,7 @@
 ---
 name: implementation-plan
 description: Use when a change spans several files, steps or people — produce an ordered, verifiable implementation plan with the first concrete step, risks and stop conditions.
+evals: none
 ---
 
 # Implementation plan

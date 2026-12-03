@@ -1,6 +1,7 @@
 ---
 name: perf-profile
 description: Use when code is slow or a speedup is claimed — measure a baseline first, locate the real bottleneck, change one thing, then re-measure to prove the gain or revert.
+evals: none
 ---
 
 # Performance profiling
