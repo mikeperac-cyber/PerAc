@@ -117,7 +117,9 @@ if (!fs.existsSync(destDir)) {
   console.warn(`! ${destDir} does not exist yet — nothing has been linked into this harness`);
 }
 
-if (missing.length && linked.length) {
+// Always name the gap: on a fresh harness nothing is linked, so gating this on
+// linked.length made the one useful line disappear exactly when it was needed.
+if (missing.length) {
   console.log(`\nnot linked (${missing.length}):`);
   for (const item of missing) console.log(`  - ${item}`);
 }
