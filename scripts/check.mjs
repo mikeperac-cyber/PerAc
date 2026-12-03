@@ -18,6 +18,8 @@ import { names as harnessNames } from "./lib/harness-target.mjs";
 import * as evidence from "./lib/evidence.mjs";
 
 const quiet = process.argv.includes("--quiet");
+// --json is for editors and hooks: same findings, scraped without prose.
+const json = process.argv.includes("--json");
 const indexFile = path.join(root, "INDEX.md");
 const listed = new Set(catalogueIndex.rows().map((row) => row.path));
 const indexRows = new Map(catalogueIndex.rows().map((row) => [row.path, row]));
@@ -425,6 +427,17 @@ for (const [name, run] of rules) {
   } catch (error) {
     ctx.problems.push(`${name}: rule crashed (${error.message})`);
   }
+}
+
+if (json) {
+  console.log(
+    JSON.stringify(
+      { ok: ctx.problems.length === 0, assets: assetCount, problems: ctx.problems, warnings: ctx.warnings, notes: ctx.notes },
+      null,
+      2,
+    ),
+  );
+  process.exit(ctx.problems.length > 0 ? 1 : 0);
 }
 
 if (ctx.problems.length > 0) {
