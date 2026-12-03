@@ -101,11 +101,16 @@ when, so an old settings file is findable instead of a name you have to guess.
 
 `node scripts/doctor.mjs` verifies the wiring, not the content: dangling links, links
 pointing outside the repo, copies that drifted (Windows falls back to a copy when a symlink
-is unavailable), assets whose `INDEX.md` row belongs to another harness, MCP servers that
-are built but unregistered, and entries in the harness that the repo does not know about.
+is unavailable), assets whose `INDEX.md` row belongs to another harness, assets marked
+`deprecated` that are still linked, MCP servers that are built but unregistered, and
+entries in the harness that the repo does not know about.
 It takes the same `--target` and `--dest` as `link.mjs`. Run it after moving the repo or
 pulling changes. Foreign entries are summarised; `--verbose` lists them, and `--import`
 adopts them into the repo.
+
+`--fix` repairs the two states it can repair safely — an identical copy is renamed to
+`<path>.bak-<timestamp>` before the link is created, and a dangling link is removed
+before re-linking. It lists what it would do; add `--apply` to do it.
 
 ## Canonical settings
 

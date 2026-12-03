@@ -86,7 +86,8 @@ reading of the workspace:
 | --- | --- |
 | `workspace.mjs` | repo root, asset listing, frontmatter, JSON |
 | `catalog.mjs` | what an asset type is, whether a name exists, its path and description |
-| `index.mjs` | INDEX.md rows, exact path membership, which harnesses a row claims, appending a row |
+| `index.mjs` | INDEX.md rows, exact path membership, which harnesses a row claims, its status, appending a row |
+| `link-create.mjs` | creating one link: symlink, then hardlink, then copy |
 | `profiles.mjs` | which assets a profile selects, which references are broken |
 | `harness-target.mjs` | where each harness keeps skills, agents, config and MCP servers |
 | `link-state.mjs` | what is actually at a harness link path |
@@ -103,7 +104,16 @@ private copy. Unit tests live in `scripts/lib/tests/` for these modules and in
 Every skill, agent, MCP server, plugin, profile and eval task gets a row in `INDEX.md`.
 `scripts/check.mjs` reports anything missing; `scripts/new.mjs` adds the row for you.
 A skill names the next step in the pipeline by path (`skills/idea-diverge`) so a rename
-is caught by the checker instead of breaking the chain silently.
+is caught by the checker instead of breaking the chain silently. The checker also reads
+that ordering as data: one successor per skill, one end, and every skill reaching it.
+
+The row's `What it's for` cell is the frontmatter `description` repeated, not a second
+summary: check fails when the two differ, because the harness routes on the frontmatter
+and a human reads the row.
+
+The `Status` column is `active`, `trial` or `deprecated`. Retiring an asset is a status
+change (reversible), not a deletion, and `check.mjs` fails when a profile still selects
+a deprecated asset. `scripts/usage.mjs --deprecated` reports whether one is still used.
 
 ## Profiles and evals
 
@@ -118,5 +128,10 @@ is caught by the checker instead of breaking the chain silently.
   `node scripts/evals.mjs record <task>`. Results live in `evals/results/` and name the
   asset in their frontmatter; `check.mjs` names the gap once at the end of a run, and
   `--quiet` (what the edit hook runs) leaves it out.
+- An asset with no eval task needs an explicit waiver (`evals: none` in its frontmatter),
+  which `check.mjs` requires: no task, result or waiver is a problem, not a silence.
+- A result records the `model:` and `harness:` it was run with. Two wins only keep the
+  asset when both runs used the same model in the same harness; anything else is not
+  comparable, and `check.mjs` rejects a result without them.
 - Two clean wins keep the asset. Two losses mean rewriting its `description` (usually the
   routing signal is wrong, not the content) or removing the asset.

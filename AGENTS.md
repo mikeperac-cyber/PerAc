@@ -25,7 +25,12 @@ these folders; they do not keep copies.
   (the table in `docs/conventions.md` lists what each module answers).
 - Never commit secrets, machine-specific absolute paths, or `*.local.json`. `check.mjs`
   enforces all three.
-- A skill's `description` is a routing signal: start it with "Use when …".
+- A skill's `description` is a routing signal: start it with "Use when …". It lives in
+  the frontmatter, and the `INDEX.md` row repeats it; `check.mjs` fails when they differ.
+- An asset with no eval task needs an explicit waiver: `evals: none` in its frontmatter,
+  or `evals/tasks/<name>.md`. A silence is a problem, a waiver is a decision.
+- `INDEX.md` has a `Status` column: `active`, `trial` or `deprecated`. Retire with a
+  status change, not a deletion, and see `node scripts/usage.mjs --deprecated`.
 - Do not commit, push or deploy unless asked.
 
 ## After a change
@@ -35,6 +40,9 @@ node --test scripts/lib/tests scripts/tests   # unit + integration
 node scripts/check.mjs                       # rules, index, links, secrets, paths
 node scripts/evals.mjs --check               # eval task and result references
 ```
+
+`node bin/perac <command>` runs the same scripts; `check.mjs --json` is the same
+verdict for a tool. `git config core.hooksPath hooks` runs `check --quiet` on commit.
 
 Report what actually ran and its exit status. A check you could not run is a limitation,
 not a pass.

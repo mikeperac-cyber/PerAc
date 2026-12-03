@@ -26,6 +26,8 @@ node scripts/new.mjs skill my-skill --description "Use when …"
 node scripts/new.mjs agent my-agent
 node scripts/new.mjs mcp my-server
 node scripts/check.mjs                 # validate the tree
+node bin/perac check                   # the same commands, one entry point
+node scripts/check.mjs --json          # findings as JSON, for an editor or hook
 node scripts/link.mjs                  # dry run: what would be linked where
 node scripts/link.mjs --apply          # create the links
 node scripts/doctor.mjs                # check the links are healthy
@@ -40,6 +42,8 @@ node scripts/usage.mjs --unused        # assets no log mentions, and how many ha
 node scripts/evals.mjs                 # list + validate eval tasks
 node scripts/evals.mjs record <task>   # record a baseline and a with-asset run
 node scripts/doctor.mjs --backups      # what link/import replaced, and when
+node scripts/doctor.mjs --fix          # what it can repair; add --apply to do it
+node scripts/usage.mjs --deprecated    # assets marked deprecated, and their usage
 node --test scripts/lib/tests scripts/tests   # unit + integration tests
 ```
 
@@ -52,8 +56,9 @@ node --test scripts/lib/tests scripts/tests   # unit + integration tests
 3. Run `node scripts/check.mjs`.
 4. If you changed `scripts/lib/` or `scripts/`, run `node --test scripts/lib/tests scripts/tests`.
 5. If you changed a skill, run its eval: `node scripts/evals.mjs sheet <task>`, then
-   `node scripts/evals.mjs record <task>`.
-6. Commit.
+   `node scripts/evals.mjs record <task>`. With no task yet, add `evals: none` to the
+   frontmatter: a waiver you wrote beats a gap nobody noticed.
+6. Commit — `git config core.hooksPath hooks` runs `check --quiet` first.
 
 Anything starting with `_` (such as `skills/_template/`) is skipped by the checker and
 is not linked into a harness.
