@@ -73,8 +73,9 @@ layout — an ordinary prose skill belongs to every harness.
   runnable helpers in `skills/<name>/scripts/`.
 - Scripts inside an asset take paths relative to the asset folder and should not assume
   the repo root or an absolute machine path.
-- Never commit real API keys, tokens or machine-specific absolute paths. Local overrides
-  belong in `*.local.json`, which git ignores.
+- Never commit real API keys, tokens, machine-specific absolute paths (a home directory
+  such as a Windows profile path or `/Users/<name>/`, `/home/<name>/`), or `*.local.json`.
+  `check.mjs` fails on all three; local overrides belong in gitignored `*.local.json`.
 
 ## Shared modules
 

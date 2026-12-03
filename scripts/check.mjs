@@ -10,10 +10,12 @@
 // shared reader in lib/workspace.mjs stays the only frontmatter parser.
 import fs from "node:fs";
 import path from "node:path";
-import { root, rel, frontmatter, list } from "./lib/workspace.mjs";
+import { root, rel, frontmatter, list, readJson } from "./lib/workspace.mjs";
 import { exists as assetExists, names, pathOf } from "./lib/catalog.mjs";
 import * as catalogueIndex from "./lib/index.mjs";
 import { unknown } from "./lib/profiles.mjs";
+import { names as harnessNames } from "./lib/harness-target.mjs";
+import * as evidence from "./lib/evidence.mjs";
 
 const quiet = process.argv.includes("--quiet");
 const indexFile = path.join(root, "INDEX.md");
@@ -34,6 +36,8 @@ const catalogue = [
 const ctx = {
   problems: [],
   warnings: [],
+  // Closing notes: state a gap once, not per asset and not a warning on every run.
+  notes: [],
   requireIndexed(assetPath) {
     if (!listed.has(assetPath)) ctx.problems.push(`${assetPath}: missing from INDEX.md`);
   },
@@ -185,6 +189,105 @@ function envFiles() {
   }
 }
 
+function harnesses() {
+  // The Harnesses column is routing data: a name that is not a harness would silently
+  // stop an asset from being linked anywhere.
+  const known = new Set(harnessNames);
+  const claimed = (assetPath, value) => {
+    for (const name of String(value ?? "")
+      .split(",")
+      .map((part) => part.trim().toLowerCase())
+      .filter(Boolean)) {
+      if (name === "—" || name === "-") continue;
+      if (!known.has(name)) {
+        ctx.problems.push(`${assetPath}: unknown harness "${name}" — expected ${harnessNames.join(" or ")}`);
+      }
+    }
+  };
+  for (const row of catalogueIndex.rows()) claimed(`INDEX.md row for ${row.path}`, row.harnesses);
+  for (const name of names("plugin")) {
+    const manifest = path.join(root, "plugins", name, "plugin.json");
+    claimed(`plugins/${name}/plugin.json`, (readJson(manifest, {})?.harnesses ?? []).join(","));
+  }
+}
+
+// Text the machine-path rules read. Both walk the repo once, skipping build output.
+const TEXT_FILES = /\.(md|json|jsonc|mjs|js|ts|yml|yaml|sh|ps1|toml|txt)$/;
+function walkRepo(visit) {
+  const skip = new Set(["node_modules", "dist", ".git", ".freebuff", "references"]);
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name.startsWith(".") && entry.name !== ".github") continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!skip.has(entry.name)) walk(full);
+      } else {
+        visit(full, entry.name);
+      }
+    }
+  };
+  walk(root);
+}
+
+function machinePaths() {
+  // conventions.md promises no machine-specific absolute paths, but nothing read them.
+  const windowsHome = /[A-Za-z]:\\Users\\[A-Za-z0-9._-]+/;
+  const unixHome = /\/(?:Users|home)\/[A-Za-z0-9._-]{2,}\//;
+  walkRepo((full, name) => {
+    if (!TEXT_FILES.test(name)) return;
+    const line = fs
+      .readFileSync(full, "utf8")
+      .split(/\r?\n/)
+      .find((candidate) => windowsHome.test(candidate) || unixHome.test(candidate));
+    if (line) ctx.problems.push(`${rel(full)}: machine-specific absolute path — use ~ or <path to repo>`);
+  });
+}
+
+function localOverrides() {
+  // *.local.json is gitignored so a machine can override config; a committed one defeats it.
+  walkRepo((full, name) => {
+    if (name.endsWith(".local.json")) {
+      ctx.problems.push(`${rel(full)}: local override in the repo — it is meant to stay untracked`);
+    }
+  });
+}
+
+function crossReferences() {
+  // A skill names the next asset in the pipeline by path; a rename would break it silently.
+  const dirs = { skills: "skill", agents: "agent", mcp: "mcp", plugins: "plugin" };
+  const reference = /\b(skills|agents|mcp|plugins)\/([a-z0-9][a-z0-9-]*)/g;
+  for (const assetPath of [
+    ...names("skill").map((name) => `skills/${name}/SKILL.md`),
+    ...names("agent").map((name) => `agents/${name}.md`),
+  ]) {
+    const text = fs.readFileSync(path.join(root, assetPath), "utf8");
+    for (const [, dir, name] of text.matchAll(reference)) {
+      if (!assetExists(dirs[dir], name)) {
+        ctx.problems.push(`${assetPath}: references ${dir}/${name}, which does not exist`);
+      }
+    }
+  }
+}
+
+function evalEvidence() {
+  // The eval README promises a recorded result for a skill change; nothing read them.
+  for (const result of evidence.results()) {
+    const [type, name] = String(result.asset).split("/");
+    if (!result.asset) ctx.problems.push(`${result.file}: frontmatter needs "asset: skills/<name>"`);
+    else if (!assetExists(type === "skills" ? "skill" : "agent", name)) {
+      ctx.problems.push(`${result.file}: unknown asset "${result.asset}"`);
+    }
+  }
+  // One closing note rather than a warning per run: --quiet (the edit hook) stays silent.
+  const pending = evidence.tasksWithoutResults();
+  if (pending.length) {
+    const noun = pending.length === 1 ? "task has" : "tasks have";
+    ctx.notes.push(
+      `${pending.length} eval ${noun} no recorded result yet (${pending.join(", ")}) — node scripts/evals.mjs record <task>`,
+    );
+  }
+}
+
 /* ------------------------------------------------------------------ runner */
 
 const rules = [
@@ -192,9 +295,14 @@ const rules = [
   ["agents", agents],
   ["mcp", mcpServers],
   ["plugins", plugins],
+  ["harnesses", harnesses],
   ["profiles", profiles],
   ["eval tasks", evalTasks],
+  ["eval evidence", evalEvidence],
+  ["cross-references", crossReferences],
   ["secrets", secrets],
+  ["machine paths", machinePaths],
+  ["local overrides", localOverrides],
   ["env files", envFiles],
 ];
 
@@ -216,4 +324,6 @@ if (ctx.problems.length > 0) {
 if (!quiet) {
   for (const warning of ctx.warnings) console.warn(`! ${warning}`);
   console.log(`✓ ${catalogue.length} asset(s) valid${ctx.warnings.length ? `, ${ctx.warnings.length} warning(s)` : ""}`);
+  // The evidence gap is a standing state, not a problem: one line, at the end.
+  for (const note of ctx.notes) console.log(`\n${note}`);
 }
