@@ -91,6 +91,7 @@ reading of the workspace:
 | `harness-target.mjs` | where each harness keeps skills, agents, config and MCP servers |
 | `link-state.mjs` | what is actually at a harness link path |
 | `cli.mjs` | argv parsing, usage text and usage errors |
+| `evidence.mjs` | which eval results exist, which tasks have none |
 
 A script declares its flags beside its logic and imports these; it does not carry a
 private copy. Unit tests live in `scripts/lib/tests/` for these modules and in
@@ -109,9 +110,13 @@ is caught by the checker instead of breaking the chain silently.
 - `profiles/<name>.json` lists the names of skills, agents and MCP servers one kind of
   project should load; `"*"` means everything. A name that does not exist is a problem,
   not a silent no-op.
-| `evidence.mjs` | which eval results exist, which tasks have none |
 - `evals/tasks/<name>.md` names one asset in its `asset:` frontmatter, and needs a
   `## Prompt` and a `## Pass criteria` section. Criteria are observable, and one task
   tests one asset.
 - A skill change should come with an eval result, not just a diff: add or rerun
-  `node scripts/evals.mjs sheet <task>` and record it in `evals/results/`.
+  `node scripts/evals.mjs sheet <task>`, then record both runs with
+  `node scripts/evals.mjs record <task>`. Results live in `evals/results/` and name the
+  asset in their frontmatter; `check.mjs` names the gap once at the end of a run, and
+  `--quiet` (what the edit hook runs) leaves it out.
+- Two clean wins keep the asset. Two losses mean rewriting its `description` (usually the
+  routing signal is wrong, not the content) or removing the asset.
