@@ -5,7 +5,7 @@
 // check.mjs was the one command with no machine-readable form.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -60,6 +60,28 @@ test("perac report refuses a layout it does not have", () => {
   assert.equal(fs.existsSync(out), false);
 });
 
+test("perac serve answers the document on loopback", async () => {
+  const child = spawn(process.execPath, [path.join(repo, "scripts", "serve.mjs"), "--port", "0"], { encoding: "utf8" });
+  try {
+    const url = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("no URL printed")), 10_000);
+      child.stdout.on("data", (chunk) => {
+        const match = String(chunk).match(/http:\/\/127\.0\.0\.1:\d+/);
+        if (match) {
+          clearTimeout(timer);
+          resolve(match[0]);
+        }
+      });
+    });
+    const page = await fetch(url);
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get("content-type"), /text\/html/);
+    assert.match(await page.text(), /<!doctype html>/i);
+    assert.equal((await fetch(`${url}/nope`)).status, 404);
+  } finally {
+    child.kill();
+  }
+});
 
 test("check --json reports the same verdict as a machine-readable object", () => {
   const result = run("scripts/check.mjs", "--json");

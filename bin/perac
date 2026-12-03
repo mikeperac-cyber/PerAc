@@ -21,6 +21,7 @@ const COMMANDS = {
   usage: "usage.mjs",
   evals: "evals.mjs",
   report: "report.mjs",
+  serve: "serve.mjs",
 };
 
 const [command, ...rest] = process.argv.slice(2);
