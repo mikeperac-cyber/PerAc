@@ -68,6 +68,19 @@ confirming it contains no local edits.
 repo's skills and agents. Copy it to the root of whatever project you are working in, or
 keep it in the repo and reference it.
 
+## One command
+
+A fresh clone is wired by:
+
+```bash
+node bin/perac init            # dry run: what would change
+node bin/perac init --apply    # link, enable the hook, verify
+```
+
+It runs `link.mjs`, turns on the `pre-commit` hook (`core.hooksPath hooks`), then runs
+`doctor.mjs` and `check.mjs`, and exits non-zero if any step failed. A `core.hooksPath`
+that already points somewhere else is left alone rather than overwritten.
+
 ## Profiles
 
 Linking everything into `~/.claude` means every skill loads in every session. A profile named
@@ -105,7 +118,8 @@ is unavailable), assets whose `INDEX.md` row belongs to another harness, assets 
 `deprecated` that are still linked, MCP servers that are built but unregistered, and
 entries in the harness that the repo does not know about.
 It takes the same `--target` and `--dest` as `link.mjs`. Run it after moving the repo or
-pulling changes. Foreign entries are summarised; `--verbose` lists them, and `--import`
+pulling changes. When the repo ships `hooks/pre-commit` and `core.hooksPath` is unset, it
+warns once and names the fix (`node bin/perac init`) instead of silently checking nothing. Foreign entries are summarised; `--verbose` lists them, and `--import`
 adopts them into the repo.
 
 `--fix` repairs the two states it can repair safely — an identical copy is renamed to
@@ -146,3 +160,18 @@ The merge is additive and keeps a backup; a server that fails the handshake is n
 registered. Codex keeps servers in `~/.codex/config.toml`, so it has no JSON target: the
 script prints the `[mcp_servers.<name>]` block to paste, and `doctor.mjs` reports a
 server that is built but unregistered.
+
+## Other harnesses
+
+`link.mjs` only knows Claude and Codex. For anything else, `export.mjs` writes the same
+skills in that tool's own shape, from the one source:
+
+```bash
+node scripts/export.mjs cursor --out ../my-app      # ../my-app/.cursor/rules/<skill>.mdc
+node scripts/export.mjs agents-md --out ../my-app   # ../my-app/AGENTS.md, every skill inline
+node scripts/export.mjs gemini --profile build      # GEMINI.md from a profile
+```
+
+An export is a generated copy: regenerate it when a skill changes, and do not edit it
+(deprecated assets are left out). It ignores the `Harnesses` column, which names the
+harnesses `link.mjs` knows, not a promise about other tools.

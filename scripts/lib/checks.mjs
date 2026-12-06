@@ -82,8 +82,8 @@ function skills() {
 function agents() {
   // README.md documents the folder; it is not an agent definition.
   for (const name of names("agent")) {
-    const assetPath = `agents/${name}`;
-    ctx.requireIndexed(assetPath);
+    // INDEX.md lists an agent by its file (`agents/<name>.md`), the way pathOf writes it.
+    ctx.requireIndexed(pathOf("agent", name));
     const fm = frontmatter(path.join(root, "agents", `${name}.md`));
     if (!fm) {
       ctx.problems.push(`agents/${name}.md: missing --- frontmatter block`);
@@ -342,7 +342,10 @@ function evalCoverage() {
   for (const type of ["skill", "agent"]) {
     for (const name of names(type)) {
       const assetPath = pathOf(type, name);
-      if (recorded.has(assetPath) || tasked.has(assetPath)) continue;
+      // Tasks and results name an asset as `skills/<name>` or `agents/<name>` — no `.md`,
+      // which only the INDEX path of an agent carries.
+      const evalKey = `${type === "skill" ? "skills" : "agents"}/${name}`;
+      if (recorded.has(evalKey) || tasked.has(evalKey)) continue;
       const entry = type === "skill" ? path.join(root, "skills", name, "SKILL.md") : path.join(root, "agents", `${name}.md`);
       if (String(frontmatter(entry)?.evals ?? "").trim().toLowerCase() === "none") continue;
       ctx.problems.push(

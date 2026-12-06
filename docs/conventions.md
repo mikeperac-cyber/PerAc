@@ -88,18 +88,29 @@ reading of the workspace:
 | --- | --- |
 | `workspace.mjs` | repo root, asset listing, frontmatter, JSON |
 | `catalog.mjs` | what an asset type is, whether a name exists, its path and description |
-| `index.mjs` | INDEX.md rows, exact path membership, which harnesses a row claims, its status, appending a row |
+| `index.mjs` | INDEX.md rows, formatting a row and re-laying the table, exact path membership, which harnesses a row claims, its status |
 | `link-create.mjs` | creating one link: symlink, then hardlink, then copy |
 | `profiles.mjs` | which assets a profile selects, which references are broken |
 | `harness-target.mjs` | where each harness keeps skills, agents, config and MCP servers |
 | `link-state.mjs` | what is actually at a harness link path |
+| `hook.mjs` | whether the pre-commit hook is enabled, and what to do about it |
 | `cli.mjs` | argv parsing, usage text and usage errors |
 | `evidence.mjs` | which eval results exist, which tasks have none |
+| `evals-run.mjs` | the argv for one eval run, and where its output is written |
 | `checks.mjs` | the workspace rules as data, and the findings `check.mjs` prints |
 | `pipeline.mjs` | the skill chain: who follows whom, its one end, which skills waive out |
 | `report-data.mjs` | the snapshot the report page draws |
 | `report.mjs` | the report page: one snapshot, two layouts |
-| `usage.mjs` | which assets the transcript logs mention |
+| `usage.mjs` | which assets the transcript tool calls record as loaded, and which transcripts exist |
+| `text.mjs` | word tokens, overlap between two texts, a token estimate, a duration like `90d` |
+| `search.mjs` | rank assets against a free-text query |
+| `route.mjs` | routing cases, the question a model is asked, scoring an answer |
+| `budget.mjs` | what the descriptions cost in context, per profile, and which overlap |
+| `suggest.mjs` | the prompts typed in transcripts, grouped, set against the catalogue |
+| `prune.mjs` | one keep / narrow / deprecate verdict per asset from use, evals and profiles |
+| `export.mjs` | skills rendered for another harness: Cursor rules, `AGENTS.md`, `GEMINI.md` |
+| `flow.mjs` | the files of one pipeline run, in chain order, and where it has got to |
+| `changelog.mjs` | the commits that changed an asset |
 
 A script declares its flags beside its logic and imports these; it does not carry a
 private copy. Unit tests live in `scripts/lib/tests/` for these modules and in
@@ -132,9 +143,9 @@ a deprecated asset. `scripts/usage.mjs --deprecated` reports whether one is stil
 - `evals/tasks/<name>.md` names one asset in its `asset:` frontmatter, and needs a
   `## Prompt` and a `## Pass criteria` section. Criteria are observable, and one task
   tests one asset.
-- A skill change should come with an eval result, not just a diff: add or rerun
-  `node scripts/evals.mjs sheet <task>`, then record both runs with
-  `node scripts/evals.mjs record <task>`. Results live in `evals/results/` and name the
+- A skill change should come with an eval result, not just a diff: `node scripts/evals.mjs
+  run <task> --model <name>` writes both runs to `evals/runs/` (gitignored), and
+  `node scripts/evals.mjs record <task>` records the graded verdict after you read them. Results live in `evals/results/` and name the
   asset in their frontmatter; `check.mjs` names the gap once at the end of a run, and
   `--quiet` (what the edit hook runs) leaves it out.
 - An asset with no eval task needs an explicit waiver (`evals: none` in its frontmatter),

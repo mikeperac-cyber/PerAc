@@ -157,8 +157,11 @@ test("registering without --apply writes no config", () => {
   try {
     const file = path.join(dir, "config.json");
     const result = run("scripts/mcp-test.mjs", "--register", "--dest", file);
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(fs.existsSync(file), false);
+    // A server nobody has built yet (a fresh clone, CI) fails its handshake. That is build
+    // state, not what this test is about, so it may fail only for that reason.
+    const output = `${result.stdout}${result.stderr}`;
+    assert.ok(result.status === 0 || /not built/.test(output), output);
+    assert.equal(fs.existsSync(file), false, "a dry run writes nothing, built or not");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

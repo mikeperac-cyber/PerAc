@@ -29,3 +29,8 @@ cd mcp/notes && bun install && bun run check
 
 `_template/` is a working server with a single `echo` tool. It is skipped by the checker
 and is never linked.
+
+`perac/` is the one real server: it exposes the catalogue (find, read, budget, history,
+check) to an agent by running this repo's own commands with `--json`. It shells out with a
+fixed script, `execFile` and schema-validated arguments, which is the case the rule above
+allows.

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// One entry point: `node bin/perac check` instead of remembering eight script paths.
+// One entry point: `node bin/perac check` instead of remembering a script path.
 //
 // The scripts keep their own spec, flags and --help; this only maps a name to the
 // script and hands over the rest of the arguments unchanged.
@@ -13,13 +13,24 @@ const root = path.resolve(here, "..");
 
 const COMMANDS = {
   new: "new.mjs",
+  init: "init.mjs",
   check: "check.mjs",
   link: "link.mjs",
   doctor: "doctor.mjs",
   harness: "harness.mjs",
   "mcp-test": "mcp-test.mjs",
+  index: "index.mjs",
+  graph: "graph.mjs",
   usage: "usage.mjs",
   evals: "evals.mjs",
+  route: "route.mjs",
+  budget: "budget.mjs",
+  suggest: "suggest.mjs",
+  prune: "prune.mjs",
+  find: "find.mjs",
+  changelog: "changelog.mjs",
+  export: "export.mjs",
+  flow: "flow.mjs",
   report: "report.mjs",
   serve: "serve.mjs",
 };

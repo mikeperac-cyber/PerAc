@@ -49,7 +49,13 @@ if (fs.existsSync(target)) fail(`${assetPath} already exists`);
 fs.mkdirSync(path.dirname(target), { recursive: true });
 const source = path.join(root, template.template);
 if (fs.statSync(source).isDirectory()) {
-  fs.cpSync(source, target, { recursive: true });
+  // A template that has been built locally carries node_modules/ and dist/; copying them
+  // would hand the new asset someone else's build output.
+  const generated = new Set(["node_modules", "dist"]);
+  fs.cpSync(source, target, {
+    recursive: true,
+    filter: (entry) => !path.relative(source, entry).split(path.sep).some((part) => generated.has(part)),
+  });
 } else {
   fs.copyFileSync(source, target);
 }
