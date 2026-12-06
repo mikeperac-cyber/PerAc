@@ -12,6 +12,9 @@ test("snapshot() draws on the same data the commands print", () => {
   assert.equal(data.stats.problems, report.problems.length);
   assert.equal(data.catalogue.length, index.rows().length);
   assert.equal(data.evals.length, evidence.results().length);
+  // Coverage has to count the tasks nobody recorded yet, not just the results.
+  assert.equal(data.evalTasks, evidence.tasks().length);
+  assert.deepEqual(data.evalsUnrecorded, evidence.tasksWithoutResults());
   for (const row of data.catalogue) {
     assert.ok(row.type && row.name && row.path, "a catalogue row names its asset");
     assert.ok(index.STATUSES.includes(row.status), `known status for ${row.path}`);

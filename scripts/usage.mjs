@@ -1,11 +1,13 @@
 #!/usr/bin/env node
-// Report which skills and agents actually get used, from harness session logs.
-// Heuristic: it matches delegation and skill markers, not a semantic analysis.
+// Report which skills and agents the harness logs record as loaded, from the tool calls
+// the harnesses wrote down. A mention in prose is not a use, so neither counts.
 //
 //   node scripts/usage.mjs
 //   node scripts/usage.mjs --days 30
 //   node scripts/usage.mjs --source codex
 //   node scripts/usage.mjs --unused
+//   node scripts/usage.mjs --unused --stale 90d
+//   node scripts/usage.mjs --unused --strict      # exit 1 while an active asset is unused
 //   node scripts/usage.mjs --deprecated
 //   node scripts/usage.mjs --json
 import { names } from "./lib/catalog.mjs";
@@ -13,21 +15,45 @@ import { scan, sources } from "./lib/usage.mjs";
 import * as catalogueIndex from "./lib/index.mjs";
 import * as evidence from "./lib/evidence.mjs";
 import { parseOrExit } from "./lib/cli.mjs";
+import { parseDuration } from "./lib/text.mjs";
 
 const SPEC = {
   name: "scripts/usage.mjs",
-  summary: "Report which skills and agents the session logs mention (heuristic).",
-  flags: ["json", "unused", "deprecated"],
+  summary: "Report which skills and agents the harness logs record as loaded.",
+  flags: ["json", "unused", "deprecated", "strict"],
   options: {
     days: { label: "<n>", default: "0" },
+    stale: { label: "<n[d|w|m|y]>", default: "0" },
     source: { label: "<claude|codex|all>", default: "all" },
   },
 };
 
+// "--stale 90d" reads better than "--stale 90" and survives the unit being wrong later.
+function duration(value) {
+  const days = parseDuration(value);
+  if (days === null) {
+    console.error(`error: --stale "${value}" is not a duration — try 90, 30d, 12w, 6m or 1y`);
+    process.exit(2);
+  }
+  return days;
+}
+
 const args = parseOrExit(process.argv.slice(2), SPEC);
 const days = Number(args.options.days);
+// NaN fails every `days > 0` test, so a typo used to scan everything and say nothing.
+if (!Number.isFinite(days) || days < 0) {
+  console.error(`error: --days "${args.options.days}" is not a number of days — try 30`);
+  process.exit(2);
+}
 const source = args.options.source;
-const unusedOnly = args.flags.unused;
+const staleDays = duration(args.options.stale);
+const cutoff = staleDays > 0 ? Date.now() - staleDays * 86_400_000 : 0;
+if (staleDays > 0 && !args.flags.unused && !args.flags.strict) {
+  console.error("error: --stale narrows --unused — add --unused (or --strict) for the listing");
+  process.exit(2);
+}
+// Parsing argv and exiting on a bad value is this file's job; the walk itself is not.
+const unusedOnly = args.flags.unused || args.flags.strict;
 
 // "all" is not a key in the sources; rejecting it made the default value an error.
 if (source !== "all" && !sources.includes(source)) {
@@ -52,7 +78,13 @@ const targets = [
   ...names("agent").map((name) => ["agent", name]),
 ];
 const date = (time) => (time ? new Date(time).toISOString().slice(0, 10) : "—");
-const unused = targets.filter(([type, name]) => !stats.has(`${type}:${name}`));
+// A use is a recorded call. With --stale, an old last use counts as unused too, which is
+// the question a pruning pass actually asks.
+const unused = targets.filter(([type, name]) => {
+  const row = stats.get(`${type}:${name}`);
+  if (!row) return true;
+  return cutoff > 0 && row.last > 0 && row.last < cutoff;
+});
 
 if (args.flags.deprecated) {
   // Deprecation is a decision the Status column records; this is whether the asset is
@@ -96,34 +128,45 @@ if (args.flags.deprecated) {
 }
 
 if (unusedOnly) {
-  // "Never mentioned" only means something next to the rest of the evidence: an asset
+  // "No recorded use" only means something next to the rest of the evidence: an asset
   // no profile selects and that no eval has tested is a deletion candidate.
   const candidates = unused.map(([type, name]) => {
     const assetPath = type === "skill" ? `skills/${name}` : `agents/${name}.md`;
     const claimed = catalogueIndex.harnessesFor(assetPath);
+    const usage = stats.get(`${type}:${name}`) ?? null;
     return {
       type,
       name,
       asset: assetPath,
+      status: catalogueIndex.statusFor(assetPath) ?? "active",
+      hits: usage?.count ?? 0,
+      last: usage?.last ? date(usage.last) : null,
       hasResult: evidence.has(type, name),
       harnesses: claimed === null ? "any harness" : claimed.join(", "),
     };
   });
 
   if (args.flags.json) {
-    console.log(JSON.stringify({ scannedFiles: fileCount, scannedLines: lines, unused: candidates }, null, 2));
+    console.log(
+      JSON.stringify(
+        { scannedFiles: fileCount, scannedLines: lines, staleDays, unused: candidates },
+        null,
+        2,
+      ),
+    );
     process.exit(0);
   }
   console.log(
     `scanned ${fileCount} transcript file(s) from ${source}, ${lines} line(s)${days ? `, last ${days} day(s)` : ""}\n`,
   );
   if (candidates.length === 0) {
-    console.log("every asset is mentioned at least once");
+    console.log(staleDays > 0 ? `every asset was used in the last ${staleDays} day(s)` : "every asset has a recorded use");
     process.exit(0);
   }
-  console.log(`${candidates.length} asset(s) never mentioned:\n`);
+  console.log(`${candidates.length} asset(s) with no recorded use${staleDays ? ` in ${staleDays} day(s)` : ""}:\n`);
   for (const item of candidates) {
-    console.log(`  ${item.asset.padEnd(32)} ${item.harnesses}`);
+    const last = item.last ? `last used ${item.last}` : "never";
+    console.log(`  ${item.asset.padEnd(32)} ${item.status.padEnd(10)} ${last.padEnd(22)} ${item.harnesses}`);
   }
   // The evidence gap is one fact about the set, not a label repeated on every row.
   const recorded = candidates.filter((item) => item.hasResult).length;
@@ -136,6 +179,12 @@ if (unusedOnly) {
     "\nweigh these before deleting: an asset used in another harness, or one whose description is\n" +
       "wrong rather than its content, looks unused here too. Check profiles/ before removing one.",
   );
+  // --strict is the gate form: the listing is the explanation, the exit code the verdict.
+  const active = candidates.filter((item) => item.status === "active");
+  if (args.flags.strict && active.length > 0) {
+    console.error(`\n--strict: ${active.length} active asset(s) with no recorded use`);
+    process.exit(1);
+  }
   process.exit(0);
 }
 
@@ -148,7 +197,7 @@ console.log(
   `scanned ${fileCount} transcript file(s) from ${source}, ${lines} line(s)${days ? ` from the last ${days} day(s)` : ""}\n`,
 );
 if (rows.length === 0) {
-  console.log("no skill or agent mentions found (heuristic)");
+  console.log("no skill or agent was loaded in these transcripts");
 } else {
   console.log("type   name".padEnd(46), "hits".padStart(5), "  first       last");
   for (const row of rows) {
@@ -161,7 +210,7 @@ if (rows.length === 0) {
 }
 
 if (unused.length) {
-  console.log(`\nnever mentioned (${unused.length}) — node scripts/usage.mjs --unused for details:`);
+  console.log(`\nno recorded use (${unused.length}) — node scripts/usage.mjs --unused for details:`);
   for (const [type, name] of unused) console.log(`  - ${type} ${name}`);
 }
-console.log("\ncounts are heuristic matches on log text; treat them as signal, not exact telemetry.");
+console.log("\ncounts are tool calls the harness recorded; a skill named in prose is not a use.");

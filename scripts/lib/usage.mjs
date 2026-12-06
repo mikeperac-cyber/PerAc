@@ -26,16 +26,83 @@ export const SOURCES = {
 
 export const sources = Object.keys(SOURCES);
 
-/**
- * scan({ days = 0, source = "all" } = {}) → { files, lines, rows }
- *
- * `files` and `lines` are what was read, `rows` is one entry per mentioned asset:
- * { type, name, count, first, last } with `first`/`last` epoch milliseconds (0 when
- * the log line carries no timestamp), sorted by hits and then by name.
- */
-export function scan({ days = 0, source = "all" } = {}) {
-  const cutoff = days > 0 ? Date.now() - days * 86_400_000 : 0;
+// A line holds nothing but whitespace rarely, and `line.trim()` built a copy of every
+// line to find out. Testing the first byte answers it for any line that starts with
+// content, which is all but a handful of them.
+const blank = (buffer, from, to) => {
+  if (from >= to) return true;
+  if (buffer[from] > 32) return false;
+  for (let i = from + 1; i < to; i += 1) if (buffer[i] > 32) return false;
+  return true;
+};
 
+// `lines` is reported and nothing else reads it, so it is counted over bytes instead of
+// by decoding each file and splitting it into an array of strings.
+const countLines = (buffer) => {
+  let count = 0;
+  let start = 0;
+  for (;;) {
+    const end = buffer.indexOf(10, start);
+    const stop = end === -1 ? buffer.length : end;
+    if (stop > start && !blank(buffer, start, stop)) count += 1;
+    if (end === -1) return count;
+    start = end + 1;
+  }
+};
+
+// A mention only counts when it sits in a recorded tool call. Matching the fields
+// anywhere in the line counted a pasted example or a settings file as a use; the
+// structural check is what makes a count attributable to the harness rather than to text
+// that happens to look like it.
+const CALLS = ["tool_use", "function_call"];
+
+function callsIn(node, found = []) {
+  if (!node || typeof node !== "object") return found;
+  if (Array.isArray(node)) {
+    for (const child of node) callsIn(child, found);
+    return found;
+  }
+  if (CALLS.includes(node.type)) found.push(node);
+  for (const value of Object.values(node)) callsIn(value, found);
+  return found;
+}
+
+// Codex records the call's arguments as a JSON string; Claude as an object.
+function parseArguments(value) {
+  if (value && typeof value === "object") return value;
+  if (typeof value !== "string") return null;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+}
+
+function refsIn(record) {
+  const refs = [];
+  for (const call of callsIn(record)) {
+    const input = parseArguments(call.input) ?? parseArguments(call.arguments) ?? {};
+    if (typeof input.skill === "string") refs.push({ type: "skill", name: input.skill });
+    if (typeof input.subagent_type === "string") refs.push({ type: "agent", name: input.subagent_type });
+  }
+  return refs;
+}
+
+// The timestamp and the tool calls of the line holding an offset. Parsed once per line,
+// and only for lines that mention an asset.
+const readLine = (buffer, start) => {
+  const end = buffer.indexOf(10, start + 1);
+  const text = buffer.subarray(start + 1, end === -1 ? buffer.length : end).toString("utf8");
+  try {
+    const parsed = JSON.parse(text);
+    return { time: Date.parse(parsed.timestamp ?? parsed.created_at ?? "") || 0, refs: refsIn(parsed) };
+  } catch {
+    return { time: 0, refs: [] };
+  }
+};
+
+/** Every transcript (`*.jsonl`) under the chosen harness directories. */
+export function transcriptFiles({ source = "all", roots = null } = {}) {
   const files = [];
   const walk = (dir) => {
     if (!fs.existsSync(dir)) return;
@@ -47,31 +114,62 @@ export function scan({ days = 0, source = "all" } = {}) {
   };
   for (const definition of Object.values(SOURCES)) {
     if (source !== "all" && source !== definition.label) continue;
-    walk(definition.dir);
+    walk(roots?.[definition.label] ?? definition.dir);
   }
+  return files;
+}
+
+/**
+ * scan({ days = 0, source = "all", roots = null } = {}) → { files, lines, rows }
+ *
+ * `files` and `lines` are what was read, `rows` is one entry per mentioned asset:
+ * { type, name, count, first, last } with `first`/`last` epoch milliseconds (0 when
+ * the log line carries no timestamp), sorted by hits and then by name.
+ *
+ * `roots` overrides a harness directory (`{ claude: "/tmp/fixture" }`) so a test can
+ * scan logs whose mentions are known instead of whatever this machine happens to have.
+ */
+export function scan({ days = 0, source = "all", roots = null } = {}) {
+  const cutoff = days > 0 ? Date.now() - days * 86_400_000 : 0;
+
+  const files = transcriptFiles({ source, roots });
 
   const stats = new Map();
   const bump = (type, name, time) => {
     const key = `${type}:${name}`;
     const current = stats.get(key) ?? { type, name, count: 0, first: 0, last: 0 };
     current.count += 1;
-    current.first = current.first === 0 ? time : Math.min(current.first, time);
-    current.last = Math.max(current.last, time);
+    // A line without a timestamp says nothing about when the asset was used, so it must
+    // not drag `first` back to 0 and flatten the window the row exists to show.
+    if (time) {
+      current.first = current.first === 0 ? time : Math.min(current.first, time);
+      current.last = Math.max(current.last, time);
+    }
     stats.set(key, current);
   };
 
-  const patternsFor = (type, name) => [
-    // Delegation records the agent type explicitly.
-    type === "agent" ? new RegExp(`"subagent_type"\\s*:\\s*"${name}"`, "g") : null,
-    // Skill loads are recorded either as a field or as a Skill(...) call.
-    type === "skill" ? new RegExp(`"skill"\\s*:\\s*"${name}"`, "g") : null,
-    type === "skill" ? new RegExp(`Skill\\(\\s*${name}\\b`, "g") : null,
-  ].filter(Boolean);
+  // Which asset a name belongs to. A name that is not in here is somebody else's skill,
+  // so it is not a hit — this is what keeps `code-reviewer` from counting as `code-review`.
+  const kind = new Map();
+  for (const name of names("skill")) kind.set(name, "skill");
+  for (const name of names("agent")) kind.set(name, "agent");
 
-  const targets = [
-    ...names("skill").map((name) => ["skill", name]),
-    ...names("agent").map((name) => ["agent", name]),
-  ];
+  // What each literal records. `subagent_type` names an agent, so a skill name appearing
+  // there is a delegation to somebody else, not a load of that skill.
+  const loads = new Map([
+    ['"skill"', "skill"],
+    ["subagent_type", "agent"],
+    ["Skill(", "skill"],
+  ]);
+
+  // The three ways a transcript records a mention, each anchored on the literal that
+  // introduces it. Matching the buffer against a literal and reading a short window of
+  // it is what replaced a regex pass over every line: 232k lines, 28 patterns, 16 seconds.
+  const forms = [
+    { needle: '"skill"', pattern: /^"skill"\s*:\s*"([a-z0-9-]+)"/ },
+    { needle: "subagent_type", pattern: /^subagent_type"\s*:\s*"([a-z0-9-]+)"/ },
+    { needle: "Skill(", pattern: /^Skill\(\s*([a-z0-9-]+)/ },
+  ].map((form) => ({ ...form, mark: Buffer.from(form.needle, "utf8") }));
 
   let lines = 0;
   for (const file of files) {
@@ -82,21 +180,34 @@ export function scan({ days = 0, source = "all" } = {}) {
         continue;
       }
     }
-    for (const line of fs.readFileSync(file, "utf8").split("\n")) {
-      if (!line.trim()) continue;
-      lines += 1;
-      let time = 0;
-      try {
-        const parsed = JSON.parse(line);
-        time = Date.parse(parsed.timestamp ?? parsed.created_at ?? "") || 0;
-      } catch {
-        time = 0;
-      }
-      for (const [type, name] of targets) {
-        for (const pattern of patternsFor(type, name)) {
-          pattern.lastIndex = 0;
-          while (pattern.exec(line) !== null) bump(type, name, time);
+    // Bytes, not a decoded string: the corpus here is over a gigabyte, the mentions are
+    // ASCII, and a search of the buffer never decodes the files that mention nothing.
+    const buffer = fs.readFileSync(file);
+    lines += countLines(buffer);
+
+    const parsed = new Map();
+    for (const form of forms) {
+      let at = buffer.indexOf(form.mark);
+      while (at !== -1) {
+        // A name is short, so 96 bytes of context are enough to read it and decide.
+        const window = buffer.subarray(at, Math.min(at + 96, buffer.length)).toString("latin1");
+        const match = form.pattern.exec(window);
+        if (match) {
+          const type = kind.get(match[1]);
+          if (type === loads.get(form.needle)) {
+            const start = buffer.lastIndexOf(10, at);
+            let line = parsed.get(start);
+            if (!line) {
+              line = readLine(buffer, start);
+              parsed.set(start, line);
+            }
+            // `Skill(name)` is how an older transcript rendered the call in text; it
+            // carries no record to check, so the literal itself is the evidence.
+            const recorded = line.refs.some((ref) => ref.type === type && ref.name === match[1]);
+            if (recorded || form.needle === "Skill(") bump(type, match[1], line.time);
+          }
         }
+        at = buffer.indexOf(form.mark, at + 1);
       }
     }
   }

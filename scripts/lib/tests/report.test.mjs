@@ -39,6 +39,12 @@ test("an empty findings list reads as zero problems", () => {
   assert.match(render(data()), /0 problems/);
 });
 
+test("the eval section says how much of the surface is recorded", () => {
+  const html = render(data({ evalTasks: 3, evalsUnrecorded: ["t2", "t3"] }));
+  assert.match(html, /1 recorded result of 3 tasks/);
+  assert.match(html, /Awaiting a first result: t2, t3/);
+});
+
 test("a stranded skill is listed, not hidden", () => {
   const html = render(data({ pipeline: { steps: [{ skill: "skills/a", next: "skills/a" }], end: null, stranded: ["skills/a"], problems: ["skills/: never reaches the end"] } }));
   assert.match(html, /skills\/a/);

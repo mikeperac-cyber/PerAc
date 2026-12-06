@@ -48,7 +48,7 @@ export function has(type, name) {
 }
 
 /** The tasks in evals/tasks/: { task, asset } read from each file's frontmatter. */
-function tasks() {
+export function tasks() {
   const tasksDir = path.join(root, "evals", "tasks");
   if (!fs.existsSync(tasksDir)) return [];
   return fs

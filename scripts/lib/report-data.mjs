@@ -50,6 +50,10 @@ export function snapshot({ usage = false } = {}) {
       model: result.model,
       harness: result.harness,
     })),
+    // How much of the eval surface is actually recorded: a page that said only
+    // "1 result" read as though the workspace were covered when one task was.
+    evalTasks: evidence.tasks().length,
+    evalsUnrecorded: evidence.tasksWithoutResults(),
     catalogue: rows.map((row) => ({
       type: row.type,
       name: row.name,
