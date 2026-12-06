@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { parse, hasPath, missing, appendRow, statusFor } from "../index.mjs";
+import { parse, render, hasPath, missing, appendRow, statusFor, setStatus } from "../index.mjs";
 
 const TABLE = [
   "# Index",
@@ -74,4 +74,45 @@ test("appendRow writes once and skips an existing path", () => {
 
   appendRow({ type: "agent", name: "trial", path: "agents/trial", description: "Trial", status: "trial" }, file);
   assert.equal(parse(fs.readFileSync(file, "utf8")).find((entry) => entry.path === "agents/trial").status, "trial");
+});
+test("render re-pads the table and is stable on a second pass", () => {
+  const text = [
+    "| Type | Name | Path | What it's for | Harnesses | Status |",
+    "| --- | --- | --- | --- | --- | --- |",
+    "| skill | search | skills/search | Search things | claude | active |",
+    "| skill | find | skills/find | Use when finding | claude | active |",
+    "",
+  ].join("\n");
+  const once = render(text, parse(text));
+  assert.match(once, /\| skill \| search \| skills\/search \|/);
+  assert.equal(render(once, parse(once)), once);
+});
+
+test("render keeps a column that an older table did not have", () => {
+  const text = [
+    "| Type | Name | Path | What it's for | Harnesses |",
+    "| --- | --- | --- | --- | --- |",
+    "| skill | search | skills/search | Search things | claude |",
+    "",
+  ].join("\n");
+  const rendered = render(text, parse(text));
+  assert.match(rendered.split("\n")[0], /Status/);
+  assert.equal(parse(rendered)[0].status, "active");
+});
+
+test("setStatus changes one row, reports whether anything changed, and rejects a bad status", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "perac-status-"));
+  const file = path.join(dir, "INDEX.md");
+  try {
+    fs.writeFileSync(file, TABLE);
+    assert.equal(setStatus("skills/search", "deprecated", file), true);
+    assert.equal(statusFor("skills/search", file), "deprecated");
+    assert.equal(statusFor("skills/search-plus", file), "active", "the neighbouring row is untouched");
+    assert.match(parse(fs.readFileSync(file, "utf8"))[1].description, /with a \| pipe/, "an escaped pipe survives the rewrite");
+    assert.equal(setStatus("skills/search", "deprecated", file), false, "already that status");
+    assert.equal(setStatus("skills/missing", "active", file), false, "no such row");
+    assert.throws(() => setStatus("skills/search", "retired", file), /unknown status/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -43,7 +43,8 @@ node scripts/report.mjs                       # the page: stats, findings, pipel
 ```
 
 `node bin/perac <command>` runs the same scripts; `check.mjs --json` is the same
-verdict for a tool. `git config core.hooksPath hooks` runs `check --quiet` on commit.
+verdict for a tool. `node bin/perac init` links the assets and turns on the pre-commit
+hook, which runs `check --quiet` on commit.
 
 Report what actually ran and its exit status. A check you could not run is a limitation,
 not a pass.

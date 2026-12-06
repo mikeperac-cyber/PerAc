@@ -15,6 +15,7 @@ import { names } from "./lib/catalog.mjs";
 import { linkState } from "./lib/link-state.mjs";
 import { baseFor, resolveAsset, target, mcpConfig } from "./lib/harness-target.mjs";
 import { linkOne } from "./lib/link-create.mjs";
+import { execFileSync } from "node:child_process";
 import * as catalogueIndex from "./lib/index.mjs";
 import { parseOrExit } from "./lib/cli.mjs";
 
@@ -237,6 +238,23 @@ for (const name of names("mcp")) {
     continue;
   }
   linked.push({ label: assetPath, target: configFile });
+}
+
+/* -------------------------------------------------------------------- hook */
+
+// The repo ships a pre-commit hook, and nothing enables it: core.hooksPath is per clone,
+// so a fresh machine commits unchecked while the README promises otherwise. Say so here
+// rather than leaving the fix to whoever reads hooks/pre-commit.
+if (fs.existsSync(path.join(root, "hooks", "pre-commit"))) {
+  let hooksPath = "";
+  try {
+    hooksPath = execFileSync("git", ["config", "--get", "core.hooksPath"], { cwd: root, encoding: "utf8" }).trim();
+  } catch {
+    hooksPath = "";
+  }
+  if (hooksPath !== "hooks") {
+    warnings.push(`pre-commit hook not enabled (core.hooksPath is ${hooksPath || "unset"}) — node bin/perac init`);
+  }
 }
 
 /* ----------------------------------------------------------------- foreign */

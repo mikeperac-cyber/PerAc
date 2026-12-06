@@ -24,11 +24,12 @@ export function unexplained(next, referenced, waives) {
 }
 
 /**
- * { steps: [{ skill, next }], end, stranded, problems }
+ * { steps: [{ skill, next }], edges: [{ from, to }], end, stranded, problems }
  *
- * `steps` is the chain in order, each with its successor (`next` is null for the one
- * end), `end` is that skill or null, `stranded` are members that never reach it, and
- * `problems` are the same sentences the `pipeline` rule reports.
+ * `steps` is the longest chain in order, each with its successor (`next` is null for the
+ * one end); `edges` is every member's successor, so a diagram can show the side feeds
+ * that `steps` leaves out. `end` is that skill or null, `stranded` are members that never
+ * reach it, and `problems` are the same sentences the `pipeline` rule reports.
  */
 export function graph() {
   const problems = [];
@@ -67,16 +68,16 @@ export function graph() {
 
   // A skill is in the pipeline when it names a next step or is named as one.
   const members = [...successors.keys()].filter((assetPath) => successors.get(assetPath) || referenced.has(assetPath));
-  if (members.length === 0) return { steps: [], end: null, stranded: [], problems };
+  if (members.length === 0) return { steps: [], edges: [], end: null, stranded: [], problems };
 
   const ends = members.filter((assetPath) => !successors.get(assetPath));
   if (ends.length === 0) {
     problems.push("skills/: the pipeline never ends — every skill names a next step, so none finishes it");
-    return { steps: [], end: null, stranded: [], problems };
+    return { steps: [], edges: [], end: null, stranded: [], problems };
   }
   if (ends.length > 1) {
     problems.push(`skills/: ${ends.length} skills name no next step (${ends.join(", ")}) — exactly one end expected`);
-    return { steps: [], end: null, stranded: [], problems };
+    return { steps: [], edges: [], end: null, stranded: [], problems };
   }
 
   // Every member must reach the end: a cycle or a dead branch leaves work unfinished.
@@ -113,5 +114,11 @@ export function graph() {
     .map(walk)
     .reduce((longest, chain) => (chain.length > longest.length ? chain : longest), []);
 
-  return { steps, end: ends[0], stranded, problems };
+  // Every edge, so a diagram shows `ui-design -> implementation-plan` as well as the
+  // longest walk that `steps` records.
+  const edges = members
+    .map((member) => ({ from: member, to: successors.get(member) ?? null }))
+    .filter((edge) => edge.to);
+
+  return { steps, edges, end: ends[0], stranded, problems };
 }
