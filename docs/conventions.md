@@ -27,6 +27,8 @@ Skills (`skills/<name>/SKILL.md`):
 ---
 name: <folder name>
 description: Use when …
+evals: none      # optional: waiver until the skill has an eval task or result
+pipeline: none   # optional: the skill is deliberately outside the skill chain
 ---
 ```
 
@@ -93,6 +95,11 @@ reading of the workspace:
 | `link-state.mjs` | what is actually at a harness link path |
 | `cli.mjs` | argv parsing, usage text and usage errors |
 | `evidence.mjs` | which eval results exist, which tasks have none |
+| `checks.mjs` | the workspace rules as data, and the findings `check.mjs` prints |
+| `pipeline.mjs` | the skill chain: who follows whom, its one end, which skills waive out |
+| `report-data.mjs` | the snapshot the report page draws |
+| `report.mjs` | the report page: one snapshot, two layouts |
+| `usage.mjs` | which assets the transcript logs mention |
 
 A script declares its flags beside its logic and imports these; it does not carry a
 private copy. Unit tests live in `scripts/lib/tests/` for these modules and in
@@ -101,11 +108,13 @@ private copy. Unit tests live in `scripts/lib/tests/` for these modules and in
 
 ## INDEX.md
 
-Every skill, agent, MCP server, plugin, profile and eval task gets a row in `INDEX.md`.
-`scripts/check.mjs` reports anything missing; `scripts/new.mjs` adds the row for you.
+Every skill, agent, MCP server and plugin needs a row in `INDEX.md`; `scripts/check.mjs`
+reports anything missing and `scripts/new.mjs` adds the row for you. A profile or an eval
+task may also have a row — the checker does not require one.
 A skill names the next step in the pipeline by path (`skills/idea-diverge`) so a rename
 is caught by the checker instead of breaking the chain silently. The checker also reads
-that ordering as data: one successor per skill, one end, and every skill reaching it.
+that ordering as data: one successor per skill, one end, and every skill either reaching
+that end or declaring `pipeline: none`.
 
 The row's `What it's for` cell is the frontmatter `description` repeated, not a second
 summary: check fails when the two differ, because the harness routes on the frontmatter

@@ -1,6 +1,7 @@
 ---
 name: librarian
 description: Use when a task might already have a skill, sub-agent or MCP server in the PerAc workspace — find and load the matching asset instead of improvising the procedure.
+pipeline: none
 ---
 
 # Librarian

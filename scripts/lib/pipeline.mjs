@@ -7,10 +7,21 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { root } from "./workspace.mjs";
+import { root, frontmatter } from "./workspace.mjs";
 import { exists as assetExists, names } from "./catalog.mjs";
 
 const NEXT = /Next in the pipeline:\s*`(skills\/[a-z0-9-]+)`/g;
+
+/**
+ * A skill is in the chain, or it writes down why it is not: `pipeline: none`.
+ *
+ * Membership used to be inferred — name a next step, or be named by one — so a skill
+ * that did neither was not a member and the checker said nothing about it. The silence
+ * is now a finding; the waiver is how it becomes a decision.
+ */
+export function unexplained(next, referenced, waives) {
+  return !next && !referenced && !waives;
+}
 
 /**
  * { steps: [{ skill, next }], end, stranded, problems }
@@ -24,19 +35,34 @@ export function graph() {
   const successors = new Map();
   const referenced = new Set();
 
-  for (const name of names("skill")) {
+  const entries = names("skill").map((name) => {
     const assetPath = `skills/${name}`;
-    const text = fs.readFileSync(path.join(root, assetPath, "SKILL.md"), "utf8");
+    const file = path.join(root, assetPath, "SKILL.md");
     // A path that does not exist is crossReferences' finding; following it here would
     // report the same typo twice, once as a step and once as a missing asset.
-    const next = [...text.matchAll(NEXT)]
+    const next = [...fs.readFileSync(file, "utf8").matchAll(NEXT)]
       .map((match) => match[1])
       .filter((target) => assetExists("skill", target.slice("skills/".length)));
     if (next.length > 1) {
       problems.push(`${assetPath}: names ${next.length} next steps — one successor per skill`);
     }
-    successors.set(assetPath, next[0] ?? null);
-    if (next[0]) referenced.add(next[0]);
+    const waiver = String(frontmatter(file)?.pipeline ?? "").trim().toLowerCase() === "none";
+    return { assetPath, next: next[0] ?? null, waiver };
+  });
+
+  for (const entry of entries) {
+    successors.set(entry.assetPath, entry.next);
+    if (entry.next) referenced.add(entry.next);
+  }
+
+  // Decided after the whole list is read: a skill named by a later one is a member, so
+  // the check must not judge a file before its referrer has been seen.
+  for (const { assetPath, next, waiver } of entries) {
+    if (unexplained(next, referenced.has(assetPath), waiver)) {
+      problems.push(
+        `${assetPath}: not in the pipeline — name a next step, or add "pipeline: none" to its frontmatter if it is deliberately outside`,
+      );
+    }
   }
 
   // A skill is in the pipeline when it names a next step or is named as one.
