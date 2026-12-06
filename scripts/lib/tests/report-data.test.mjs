@@ -17,5 +17,5 @@ test("snapshot() draws on the same data the commands print", () => {
     assert.ok(index.STATUSES.includes(row.status), `known status for ${row.path}`);
     assert.equal(row.lastMentioned, null, "no transcript scan unless asked");
   }
-  assert.equal(data.pipeline.end, "skills/review-triage");
+  assert.equal(data.pipeline.end, "skills/release-notes");
 });

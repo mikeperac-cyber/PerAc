@@ -4,7 +4,7 @@ import { graph } from "../pipeline.mjs";
 
 test("graph() reads the chain as data", () => {
   const result = graph();
-  assert.equal(result.end, "skills/review-triage");
+  assert.equal(result.end, "skills/release-notes");
   assert.deepEqual(result.stranded, []);
   assert.deepEqual(result.problems, []);
   const problemFrame = result.steps.find((step) => step.skill === "skills/problem-frame");

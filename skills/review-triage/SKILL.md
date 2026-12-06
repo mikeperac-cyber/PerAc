@@ -74,3 +74,5 @@ the cases where the claim needs checking.
 - Letting an out-of-scope finding evaporate. File it, or it comes back.
 
 When a triaged decision changes the problem itself, go back to `skills/problem-frame`.
+
+Next in the pipeline: `skills/release-notes`.
