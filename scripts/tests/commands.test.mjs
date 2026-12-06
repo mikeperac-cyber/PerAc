@@ -91,3 +91,24 @@ test("check --json reports the same verdict as a machine-readable object", () =>
   assert.equal(report.ok, report.problems.length === 0);
   assert.equal(result.status, report.ok ? 0 : 1);
 });
+
+test("a bad value is refused before the command does any work", () => {
+  const days = run("scripts/usage.mjs", "--days", "abc");
+  assert.equal(days.status, 2, "a non-numeric --days must not silently scan everything");
+  assert.match(days.stderr, /--days "abc"/);
+
+  const target = run("scripts/init.mjs", "--target", "bogus");
+  assert.equal(target.status, 2);
+  assert.match(target.stderr, /unknown target "bogus"/);
+  assert.equal(target.stdout, "", "nothing is announced for a target that does not exist");
+});
+
+test("evals run leaves no run directory for a harness it cannot drive", () => {
+  const runs = path.join(repo, "evals", "runs", "code-review-guard");
+  const count = () => (fs.existsSync(runs) ? fs.readdirSync(runs).length : 0);
+  const before = count();
+  const result = run("scripts/evals.mjs", "run", "code-review-guard", "--harness", "codex", "--model", "x");
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /codex is not wired yet/);
+  assert.equal(count(), before, "a refused run must not write evals/runs/");
+});

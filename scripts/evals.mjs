@@ -1,21 +1,31 @@
 #!/usr/bin/env node
 // Eval tasks describe one prompt, the asset under test, and the pass criteria. This
-// script validates them and prints a run sheet; it never calls a model itself.
+// script validates them, prints a run sheet, and can drive the two runs through a
+// harness; grading what came back stays a human decision.
 //
-//   node scripts/evals.mjs                 # list tasks
+//   node scripts/evals.mjs                  # list tasks
 //   node scripts/evals.mjs --check          # fail on a bad reference
 //   node scripts/evals.mjs sheet <task>     # print how to run one by hand
+//   node scripts/evals.mjs run <task> --prepare
+//   node scripts/evals.mjs run <task> --model sonnet [--timeout 300] [--json]
 import fs from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { root, rel, frontmatter } from "./lib/workspace.mjs";
 import { exists } from "./lib/catalog.mjs";
 import * as evidence from "./lib/evidence.mjs";
+import { HARNESSES, argvFor, runDir, withAssetPrompt, writeRun } from "./lib/evals-run.mjs";
 import { parseOrExit } from "./lib/cli.mjs";
 
 const SPEC = {
   name: "scripts/evals.mjs",
-  summary: "List, validate and explain eval tasks. Never calls a model.",
-  flags: ["check"],
+  summary: "List, validate and run eval tasks; grading stays with a human.",
+  flags: ["check", "prepare", "json"],
+  options: {
+    model: { label: "<name>" },
+    harness: { label: "<name>", default: "claude" },
+    timeout: { label: "<seconds>", default: "300" },
+  },
   names: ["command", "task"],
   max: 2,
 };
@@ -27,9 +37,15 @@ const check = args.flags.check;
 const tasksDir = path.join(root, "evals", "tasks");
 const files = fs.existsSync(tasksDir) ? fs.readdirSync(tasksDir).filter((file) => file.endsWith(".md")) : [];
 
+// Line-based on purpose: a regex with `$` under /m stops at the first line end, which
+// silently cut every prompt down to its opening sentence.
 const section = (text, heading) => {
-  const match = text.match(new RegExp(`^## ${heading}\\s*\\n([\\s\\S]*?)(?=\\n## |$)`, "m"));
-  return match ? match[1].trim() : "";
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((line) => line.trim() === `## ${heading}`);
+  if (start === -1) return "";
+  let end = start + 1;
+  while (end < lines.length && !/^## /.test(lines[end])) end += 1;
+  return lines.slice(start + 1, end).join("\n").trim();
 };
 
 const problems = [];
@@ -53,6 +69,111 @@ for (const file of files) {
   tasks.push({ name, file: `evals/tasks/${file}`, asset: meta.asset, repeats: meta.repeats ?? "1", prompt, criteria });
 }
 
+if (command === "run") {
+  if (!wanted) {
+    console.error(`error: name a task — available: ${tasks.map((entry) => entry.name).join(", ")}`);
+    process.exit(1);
+  }
+  const task = tasks.find((entry) => entry.name === wanted);
+  if (!task) {
+    console.error(`error: no task "${wanted}"${tasks.length ? ` — available: ${tasks.map((entry) => entry.name).join(", ")}` : ""}`);
+    process.exit(1);
+  }
+  if (!String(task.asset).startsWith("skills/")) {
+    // Delegating to an agent is a different call, and a system prompt standing in for
+    // a sub-agent would measure something the agent is never given.
+    console.error(`error: ${task.asset} is an agent — running that eval means delegating; use "sheet ${task.name}"`);
+    process.exit(2);
+  }
+
+  const harness = args.options.harness ?? "claude";
+  const model = args.options.model ?? "";
+  const timeout = Number(args.options.timeout) || 300;
+  if (!args.flags.prepare && !model) {
+    console.error("error: --model <name> is required to run — the result has to record which model it judged");
+    process.exit(2);
+  }
+  // Refuse before writing: a run directory for a harness that cannot run is only clutter.
+  if (!args.flags.prepare && !HARNESSES.includes(harness)) {
+    console.error(`error: ${harness} is not wired yet — run the prepared prompts by hand, or use ${HARNESSES.join(", ")}`);
+    process.exit(2);
+  }
+  const skillText = fs.readFileSync(path.join(root, task.asset, "SKILL.md"), "utf8");
+  const dir = runDir(task.name);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, "plan.json"),
+    `${JSON.stringify(
+      {
+        task: task.name,
+        asset: task.asset,
+        harness,
+        model: model || "(not chosen yet)",
+        withAsset: "the skill text is appended as a system prompt",
+        prepared: new Date().toISOString(),
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  fs.writeFileSync(path.join(dir, "baseline.prompt.txt"), `${task.prompt}\n`);
+  fs.writeFileSync(path.join(dir, "with-asset.prompt.txt"), `${withAssetPrompt(task.prompt, task.asset, skillText)}\n`);
+
+  if (args.flags.prepare) {
+    console.log(`prepared ${rel(dir)}\n`);
+    console.log("Both runs use the same prompt; the second one has the skill loaded. By hand:");
+    console.log("  claude -p (Get-Content -Raw baseline.prompt.txt)");
+    console.log("  claude -p (Get-Content -Raw with-asset.prompt.txt)");
+    console.log("  # macOS/Linux: claude -p \"$(cat baseline.prompt.txt)\"");
+    console.log(`\nthe runner passes the skill as a system prompt instead, then records both outputs under`);
+    console.log(`${rel(dir)} — nothing is graded automatically: node scripts/evals.mjs run ${task.name} --model <name>`);
+    process.exit(0);
+  }
+
+  const runs = [
+    ["baseline", ""],
+    ["with-asset", skillText],
+  ];
+  const summary = [];
+  let failed = 0;
+  for (const [name, systemPrompt] of runs) {
+    const argv = argvFor(harness, { model, prompt: task.prompt, systemPrompt });
+    const started = Date.now();
+    const result = spawnSync(harness, argv, {
+      encoding: "utf8",
+      timeout: timeout * 1000,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    const ms = Date.now() - started;
+    if (result.error) {
+      console.error(`✗ ${name}: ${result.error.message}`);
+      failed += 1;
+      continue;
+    }
+    const exit = result.status ?? 1;
+    const file = writeRun(dir, name, {
+      task: task.name,
+      harness,
+      model,
+      exit,
+      ms,
+      stdout: result.stdout ?? "",
+      stderr: result.stderr ?? "",
+    });
+    if (exit !== 0) failed += 1;
+    summary.push({ run: name, exit, ms, file: rel(file) });
+    console.log(`${exit === 0 ? "✓" : "✗"} ${name}: exit ${exit}, ${(ms / 1000).toFixed(1)}s → ${rel(file)}`);
+  }
+
+  if (args.flags.json) console.log(JSON.stringify({ task: task.name, dir: rel(dir), runs: summary }, null, 2));
+  if (failed) {
+    console.error(`\n${failed} run(s) did not finish — nothing to grade yet`);
+    process.exit(1);
+  }
+  console.log(`\ngrade both runs against the criteria in ${rel(path.join(root, task.file))}, then:`);
+  console.log(`  node scripts/evals.mjs record ${task.name}`);
+  process.exit(0);
+}
 if (command === "record" && wanted) {
   const task = tasks.find((entry) => entry.name === wanted);
   if (!task) {
@@ -125,7 +246,7 @@ if (!check || problems.length === 0) {
   for (const task of tasks) {
     console.log(`${task.name.padEnd(28)} ${String(task.asset).padEnd(24)} runs ${task.repeats}`);
   }
-  if (tasks.length) console.log("\nrun one: node scripts/evals.mjs sheet <task>");
+  if (tasks.length) console.log("\nrun one: node scripts/evals.mjs run <task> --model <name>  (or: sheet <task>)");
   const recorded = evidence.results();
   const pending = evidence.tasksWithoutResults();
   console.log(
