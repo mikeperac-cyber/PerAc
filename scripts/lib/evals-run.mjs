@@ -3,7 +3,38 @@
 // exactly one thing — whether the asset was loaded.
 import fs from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { root } from "./workspace.mjs";
+
+/**
+ * Run a harness CLI without a shell. On Windows, npm installs global CLIs as `.cmd`
+ * shims that `spawnSync("claude", ...)` cannot execute directly; when `ENOENT` occurs,
+ * resolve an `.exe` or unwrap an npm `.cmd` shim to its Node entrypoint so multi-line
+ * prompts pass safely via `process.execPath` without shell metacharacter mangling.
+ */
+export function spawnHarness(command, argv, options = {}) {
+  const first = spawnSync(command, argv, options);
+  if (first.error?.code !== "ENOENT" || process.platform !== "win32") return first;
+
+  const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  for (const dir of dirs) {
+    const exe = path.join(dir, `${command}.exe`);
+    if (fs.existsSync(exe)) return spawnSync(exe, argv, options);
+    const cmd = path.join(dir, `${command}.cmd`);
+    if (!fs.existsSync(cmd)) continue;
+    try {
+      const shim = fs.readFileSync(cmd, "utf8");
+      const match = shim.match(/"%dp0%\\([^"]+\.(?:m?js|cjs))"/i);
+      if (match) {
+        const entry = path.join(dir, match[1]);
+        if (fs.existsSync(entry)) return spawnSync(process.execPath, [entry, ...argv], options);
+      }
+    } catch {
+      continue;
+    }
+  }
+  return first;
+}
 
 /** Harnesses `evals run` can drive; the rest are graded by hand from `sheet`. */
 export const HARNESSES = ["claude"];

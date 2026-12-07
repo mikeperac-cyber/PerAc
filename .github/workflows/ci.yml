@@ -1,0 +1,81 @@
+name: PerAc CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check:
+    name: Workspace checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+      - uses: oven-sh/setup-bun@v2
+      - name: Install dependencies (MCP server)
+        run: |
+          cd mcp/perac
+          bun install --frozen-lockfile
+      - name: Build MCP server
+        run: |
+          cd mcp/perac
+          bun run build
+      - name: Test MCP server handshake
+        run: node scripts/mcp-test.mjs
+      - name: Run workspace checks
+        run: node bin/perac check
+      - name: Run index check
+        run: node bin/perac index --check
+      - name: Run route check
+        run: node bin/perac route --check
+
+  test:
+    name: Unit & integration tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+      - name: Run tests
+        run: node --test scripts/lib/tests scripts/tests
+
+  evals:
+    name: Eval validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+      - name: Validate eval tasks
+        run: node scripts/evals.mjs --check
+      - name: Check eval coverage
+        run: |
+          node scripts/evals.mjs 2>&1 | grep -E "(recorded|unrecorded)" || true
+
+  doctor:
+    name: Link health
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+      - name: Check links (dry run)
+        run: node bin/perac doctor
+
+  budget:
+    name: Context budget
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+      - name: Check context budget
+        run: node bin/perac budget --profile build --max 800

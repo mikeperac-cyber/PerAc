@@ -67,7 +67,16 @@ const fileCount = scanned.files;
 const lines = scanned.lines;
 
 if (fileCount === 0) {
-  console.log(`no transcripts found for ${source === "all" ? "either harness" : source}`);
+  if (args.flags.json) {
+    const empty = args.flags.deprecated
+      ? { scannedFiles: 0, scannedLines: 0, deprecated: [] }
+      : unusedOnly
+        ? { scannedFiles: 0, scannedLines: 0, staleDays, unused: [] }
+        : { scannedFiles: 0, scannedLines: 0, usage: [] };
+    console.log(JSON.stringify(empty, null, 2));
+  } else {
+    console.log(`no transcripts found for ${source === "all" ? "either harness" : source}`);
+  }
   process.exit(0);
 }
 
@@ -146,6 +155,7 @@ if (unusedOnly) {
     };
   });
 
+  const active = candidates.filter((item) => item.status === "active");
   if (args.flags.json) {
     console.log(
       JSON.stringify(
@@ -154,6 +164,10 @@ if (unusedOnly) {
         2,
       ),
     );
+    if (args.flags.strict && active.length > 0) {
+      console.error(`--strict: ${active.length} active asset(s) with no recorded use`);
+      process.exit(1);
+    }
     process.exit(0);
   }
   console.log(
@@ -180,7 +194,6 @@ if (unusedOnly) {
       "wrong rather than its content, looks unused here too. Check profiles/ before removing one.",
   );
   // --strict is the gate form: the listing is the explanation, the exit code the verdict.
-  const active = candidates.filter((item) => item.status === "active");
   if (args.flags.strict && active.length > 0) {
     console.error(`\n--strict: ${active.length} active asset(s) with no recorded use`);
     process.exit(1);

@@ -18,7 +18,17 @@ test("withoutFrontmatter strips only the leading block", () => {
 test("cursor gets one rule per asset, chosen by its one-line description", () => {
   const files = render("cursor", items);
   assert.deepEqual(files.map((file) => file.file), [".cursor/rules/simplify.mdc", ".cursor/rules/asset-auditor.mdc"]);
-  assert.match(files[0].content, /^---\ndescription: Use when code is tangled\.\nglobs:\nalwaysApply: false\n---\n\n# Simplify/);
+  assert.match(files[0].content, /^---\ndescription: "Use when code is tangled\."\nglobs:\nalwaysApply: false\n---\n\n# Simplify/);
+});
+
+test("cursor quotes descriptions with colons and disambiguates colliding skill/agent names", () => {
+  const mixed = [
+    { type: "skill", name: "audit", description: "Use when checking: rules, links.", body: "# Skill" },
+    { type: "agent", name: "audit", description: "Use when auditing.", body: "# Agent" },
+  ];
+  const files = render("cursor", mixed);
+  assert.deepEqual(files.map((file) => file.file), [".cursor/rules/skill-audit.mdc", ".cursor/rules/agent-audit.mdc"]);
+  assert.match(files[0].content, /^---\ndescription: "Use when checking: rules, links\."/);
 });
 
 test("agents-md and gemini write one file with every asset inline", () => {

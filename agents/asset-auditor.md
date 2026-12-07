@@ -3,7 +3,6 @@ name: asset-auditor
 description: Use when a skill, agent, MCP server or plugin was just added or changed — audit it against this repo's rules and its neighbours before it is committed, and return a fix list.
 tools: Read, Grep, Glob, Bash
 model: inherit
-evals: none
 ---
 
 # Role

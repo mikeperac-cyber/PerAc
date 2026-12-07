@@ -28,8 +28,11 @@ export function measure() {
 export function forProfile(all, profileName) {
   if (!profileName) return all;
   const profile = load(profileName);
-  const chosen = new Set([...select(profile, "skill"), ...select(profile, "agent")]);
-  return all.filter((asset) => chosen.has(asset.name));
+  const chosen = new Set([
+    ...select(profile, "skill").map((name) => `skill:${name}`),
+    ...select(profile, "agent").map((name) => `agent:${name}`),
+  ]);
+  return all.filter((asset) => chosen.has(`${asset.type}:${asset.name}`));
 }
 
 /** What a harness would carry: deprecated assets are not linked, so they are free. */

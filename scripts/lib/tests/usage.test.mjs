@@ -74,7 +74,37 @@ test("scan() honours the day cutoff", () => {
   const dir = fixture();
   const old = new Date("2020-01-01T00:00:00Z");
   fs.utimesSync(path.join(dir, "session.jsonl"), old, old);
+  const recent = new Date().toISOString();
+  fs.writeFileSync(
+    path.join(dir, "nested", "deep.jsonl"),
+    [
+      '{"timestamp":"2020-03-01T00:00:00Z","type":"assistant","message":{"content":[{"type":"tool_use","name":"Skill","input":{"skill":"release-notes"}}]}}',
+      `{"timestamp":"${recent}","type":"assistant","message":{"content":[{"type":"tool_use","name":"Skill","input":{"skill":"simplify"}}]}}`,
+      "",
+    ].join("\n"),
+  );
   const result = scan({ days: 1, source: "claude", roots: { claude: dir } });
   assert.deepEqual(result.rows.map((row) => row.name), ["simplify"]);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("scan() parses Codex backslash-escaped function_call arguments", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "perac-usage-codex-"));
+  try {
+    fs.writeFileSync(
+      path.join(dir, "codex.jsonl"),
+      [
+        '{"timestamp":"2026-04-01T00:00:00Z","type":"function_call","name":"Skill","arguments":"{\\"skill\\":\\"simplify\\"}"}',
+        '{"timestamp":"2026-04-02T00:00:00Z","type":"function_call","name":"Task","arguments":"{\\"subagent_type\\":\\"asset-auditor\\"}"}',
+        "",
+      ].join("\n"),
+    );
+    const result = scan({ source: "codex", roots: { codex: dir } });
+    assert.deepEqual(
+      result.rows.map((row) => `${row.type}:${row.name}`).sort(),
+      ["agent:asset-auditor", "skill:simplify"],
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -246,13 +246,20 @@ const FILTER_SCRIPT = `
     }
   }
 
+  function hasOption(select, value) {
+    for (var i = 0; i < select.options.length; i++) {
+      if (select.options[i].value === value) return true;
+    }
+    return false;
+  }
+
   var params = new URLSearchParams(location.search);
   var initial = params.get('q');
   if (initial) search.value = initial;
   var initialType = params.get('type');
-  if (initialType && type.querySelector('option[value="' + initialType.replace(/"/g, '\\\\"') + '"]')) type.value = initialType;
+  if (initialType && hasOption(type, initialType)) type.value = initialType;
   var initialStatus = params.get('status');
-  if (initialStatus && status.querySelector('option[value="' + initialStatus.replace(/"/g, '\\\\"') + '"]')) status.value = initialStatus;
+  if (initialStatus && hasOption(status, initialStatus)) status.value = initialStatus;
 
   search.addEventListener('input', apply);
   type.addEventListener('change', apply);
@@ -278,12 +285,20 @@ const SEVERITY_ORDER = { problem: 0, warning: 1, note: 2 };
 // Findings arrive once, from `checks.review()`: each carries the rule that produced it.
 // Problems first; within a rank, one rule's findings sit together (a rule that fires
 // eight times is one thing to fix). The sort is stable, so a rule's own order is kept.
-const rankedFindings = (findings) =>
-  [...(findings.details ?? [])].sort(
+const rankedFindings = (findings) => {
+  const source = Array.isArray(findings.details)
+    ? findings.details
+    : [
+        ...(findings.problems ?? []).map((message) => ({ rule: "", severity: "problem", message })),
+        ...(findings.warnings ?? []).map((message) => ({ rule: "", severity: "warning", message })),
+        ...(findings.notes ?? []).map((message) => ({ rule: "", severity: "note", message })),
+      ];
+  return [...source].sort(
     (a, b) =>
       (SEVERITY_ORDER[a.severity] ?? 3) - (SEVERITY_ORDER[b.severity] ?? 3) ||
       String(a.rule ?? "").localeCompare(String(b.rule ?? "")),
   );
+};
 
 const anchorOf = (row) => `asset-${row.type}-${row.name}`;
 
@@ -320,7 +335,7 @@ const findingsSection = (findings, catalogue = []) => {
                 const jump = row
                   ? ` <a class="jump" href="#${escapeHtml(anchorOf(row))}" aria-label="Show ${escapeHtml(row.path)} in the catalogue">↓</a>`
                   : "";
-                return `<li class="${item.severity}">${badge}${escapeHtml(item.message)}${jump}</li>`;
+                return `<li class="${escapeHtml(item.severity)}">${badge}${escapeHtml(item.message)}${jump}</li>`;
               })
               .join("")}</ul>`
       }
@@ -476,14 +491,15 @@ const linksSection = (links) => {
 
 const sinceSection = (since) => {
   if (!since) return "";
+  // Polarity: -1 = lower is better (problems), +1 = higher is better (evals), 0 = neutral.
   const entries = [
-    ["assets", since.assets],
-    ["problems", since.problems],
-    ["warnings", since.warnings],
-    ["notes", since.notes],
-    ["eval results", since.evals],
-    ["eval tasks", since.evalTasks],
-    ["assets without evidence", since.unaccounted],
+    ["assets", since.assets, 0],
+    ["problems", since.problems, -1],
+    ["warnings", since.warnings, -1],
+    ["notes", since.notes, -1],
+    ["eval results", since.evals, 1],
+    ["eval tasks", since.evalTasks, 1],
+    ["assets without evidence", since.unaccounted, -1],
   ];
   const chips = (label, list, kind) =>
     list && list.length
@@ -493,9 +509,10 @@ const sinceSection = (since) => {
     <section class="card">
       <h2>Since the baseline</h2>
       <ul class="since-list">${entries
-        .map(([label, value]) => {
+        .map(([label, value, polarity]) => {
           const delta = Number(value) || 0;
-          const tone = delta > 0 ? " is-up" : delta < 0 ? " is-down" : "";
+          const good = delta * polarity;
+          const tone = good < 0 ? " is-up" : good > 0 ? " is-down" : "";
           return `<li><span class="delta${tone}">${delta > 0 ? `+${delta}` : delta}</span> ${escapeHtml(label)}</li>`;
         })
         .join("")}</ul>

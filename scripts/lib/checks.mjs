@@ -16,29 +16,36 @@ import * as evidence from "./evidence.mjs";
 import { graph } from "./pipeline.mjs";
 
 const indexFile = path.join(root, "INDEX.md");
-const listed = new Set(catalogueIndex.rows().map((row) => row.path));
-const indexRows = new Map(catalogueIndex.rows().map((row) => [row.path, row]));
 const normal = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
 
-// Only the total is printed; the rules below validate the rows themselves.
-const assetCount =
+// Compute per run so long-lived callers (`bin/perac serve`) see live workspace edits.
+const countAssets = () =>
   ["skill", "agent", "mcp", "plugin"].reduce((total, type) => total + names(type).length, 0) +
   list("profiles", "file").filter((file) => file.endsWith(".json")).length +
   list("evals/tasks", "file").filter((file) => file.endsWith(".md")).length;
 
 // One fresh collector per findings() call: a rule that pushes must not accumulate
 // across calls, or the second reader would see every problem twice.
-const createContext = () => ({
-  problems: [],
-  warnings: [],
-  // Closing notes: state a gap once, not per asset and not a warning on every run.
-  notes: [],
-  // The same finding with the rule that produced it, for the report's ranking.
-  details: [],
-  requireIndexed(assetPath) {
-    if (!listed.has(assetPath)) ctx.problems.push(`${assetPath}: missing from INDEX.md`);
-  },
-});
+const createContext = () => {
+  const rows = catalogueIndex.rows();
+  const listed = new Set(rows.map((row) => row.path));
+  const indexRows = new Map(rows.map((row) => [row.path, row]));
+  return {
+    rows,
+    listed,
+    indexRows,
+    assets: countAssets(),
+    problems: [],
+    warnings: [],
+    // Closing notes: state a gap once, not per asset and not a warning on every run.
+    notes: [],
+    // The same finding with the rule that produced it, for the report's ranking.
+    details: [],
+    requireIndexed(assetPath) {
+      if (!listed.has(assetPath)) ctx.problems.push(`${assetPath}: missing from INDEX.md`);
+    },
+  };
+};
 
 let ctx = createContext();
 
@@ -55,9 +62,17 @@ function routingDescription(assetPath, description) {
   if (!/^Use when/i.test(description)) {
     ctx.problems.push(`${assetPath}: description must start with "Use when" — it is the routing signal`);
   }
-  const row = indexRows.get(assetPath);
+  const row = ctx.indexRows.get(assetPath);
   if (row && normal(row.description) !== normal(description)) {
     ctx.problems.push(`${assetPath}: INDEX.md description differs from frontmatter — rewrite the row to match`);
+  }
+}
+
+function manifestDescription(assetPath, description, sourceLabel) {
+  if (!description) return;
+  const row = ctx.indexRows.get(assetPath);
+  if (row && normal(row.description) !== normal(description)) {
+    ctx.problems.push(`${assetPath}: INDEX.md description differs from ${sourceLabel} — rewrite the row to match`);
   }
 }
 
@@ -110,6 +125,7 @@ function mcpServers() {
         if (!pkg.name) ctx.problems.push(`${assetPath}/package.json: name is required`);
         if (!pkg.version) ctx.problems.push(`${assetPath}/package.json: version is required`);
         if (!pkg.scripts?.build) ctx.warnings.push(`${assetPath}/package.json: no build script`);
+        manifestDescription(assetPath, pkg.description, "package.json");
       } catch (error) {
         ctx.problems.push(`${assetPath}/package.json: invalid JSON (${error.message})`);
       }
@@ -137,6 +153,7 @@ function plugins() {
     }
     if (plugin.name !== name) ctx.problems.push(`${assetPath}/plugin.json: name "${plugin.name ?? ""}" must equal folder "${name}"`);
     if (!plugin.version) ctx.problems.push(`${assetPath}/plugin.json: version is required`);
+    manifestDescription(assetPath, plugin.description, "plugin.json");
     for (const key of ["skills", "agents", "mcp"]) {
       for (const entry of plugin[key] ?? []) {
         if (!fs.existsSync(path.join(root, entry))) {
@@ -165,9 +182,14 @@ function profiles() {
 
 // A task and a result point at their asset the same way: one check, one message.
 function evalAsset(file, asset) {
-  const [type, name] = String(asset ?? "").split("/");
+  const parts = String(asset ?? "").split("/");
+  const [type, name] = parts;
   if (!asset) ctx.problems.push(`${file}: frontmatter needs "asset: skills/<name>"`);
-  else if (!assetExists(type === "skills" ? "skill" : "agent", name)) {
+  else if (
+    parts.length !== 2 ||
+    (type !== "skills" && type !== "agents") ||
+    !assetExists(type === "skills" ? "skill" : "agent", name)
+  ) {
     ctx.problems.push(`${file}: unknown asset "${asset}"`);
   }
 }
@@ -217,7 +239,7 @@ function harnesses() {
       }
     }
   };
-  for (const row of catalogueIndex.rows()) claimed(`INDEX.md row for ${row.path}`, row.harnesses);
+  for (const row of ctx.rows) claimed(`INDEX.md row for ${row.path}`, row.harnesses);
   for (const name of names("plugin")) {
     const manifest = path.join(root, "plugins", name, "plugin.json");
     claimed(`plugins/${name}/plugin.json`, (readJson(manifest, {})?.harnesses ?? []).join(","));
@@ -310,10 +332,19 @@ function pipeline() {
   for (const problem of graph().problems) ctx.problems.push(problem);
 }
 
+function indexTargets() {
+  for (const row of ctx.rows) {
+    if (!/^(skills|agents|mcp|plugins)\//.test(row.path)) continue;
+    if (!fs.existsSync(path.join(root, row.path))) {
+      ctx.problems.push(`INDEX.md row for ${row.path}: asset does not exist`);
+    }
+  }
+}
+
 function statuses() {
   // Retiring an asset used to mean deleting it. A Status column makes that reversible,
   // which only helps if a deprecated asset is not still pulled in by a profile.
-  for (const row of catalogueIndex.rows()) {
+  for (const row of ctx.rows) {
     if (!catalogueIndex.STATUSES.includes(row.status)) {
       ctx.problems.push(
         `INDEX.md row for ${row.path}: unknown status "${row.status}" — expected ${catalogueIndex.STATUSES.join(", ")}`,
@@ -327,8 +358,8 @@ function statuses() {
       for (const name of Array.isArray(profile?.[key]) ? profile[key] : []) {
         if (name === "*") continue;
         const assetPath = pathOf(type, name);
-        // indexRows is the same row lookup statusFor does, without re-reading the table.
-        if (indexRows.get(assetPath)?.status === "deprecated") {
+        // ctx.indexRows is the same row lookup statusFor does, without re-reading the table.
+        if (ctx.indexRows.get(assetPath)?.status === "deprecated") {
           ctx.problems.push(`profiles/${file}: selects ${assetPath}, which is deprecated — remove it from the profile`);
         }
       }
@@ -358,6 +389,7 @@ const rules = [
   ["mcp", mcpServers],
   ["plugins", plugins],
   ["harnesses", harnesses],
+  ["index", indexTargets],
   ["profiles", profiles],
   ["eval tasks", evalTasks],
   ["eval evidence", evalEvidence],
@@ -411,7 +443,7 @@ function collect() {
 export function review() {
   const found = collect();
   return {
-    assets: assetCount,
+    assets: found.assets,
     problems: found.problems,
     warnings: found.warnings,
     notes: found.notes,

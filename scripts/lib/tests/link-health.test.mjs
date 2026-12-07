@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { health } from "../link-health.mjs";
+import { root } from "../workspace.mjs";
 
 test("an empty harness root reports every expected link missing", () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "perac-health-"));
@@ -26,4 +27,23 @@ test("a harness that is not there is reported, not guessed", () => {
   const claude = rows.find((row) => row.target === "claude");
   assert.equal(claude.present, false);
   assert.equal(claude.linked, 0);
+});
+
+test("an orphaned repo link inside the harness is counted under orphan", () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "perac-health-orphan-"));
+  try {
+    const skillsDir = path.join(base, "skills");
+    fs.mkdirSync(skillsDir, { recursive: true });
+    // Unrelated local directory is ignored, while a link into this repo for a removed skill is an orphan.
+    fs.mkdirSync(path.join(skillsDir, "third-party-skill"));
+    fs.symlinkSync(
+      path.join(root, "skills", "removed-skill"),
+      path.join(skillsDir, "removed-skill"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const claude = health({ targets: ["claude"], bases: { claude: base } })[0];
+    assert.equal(claude.orphan, 1);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
 });

@@ -8,7 +8,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { root } from "./workspace.mjs";
+import { root, inside } from "./workspace.mjs";
 import { names as assetNames } from "./catalog.mjs";
 import { linkState } from "./link-state.mjs";
 import { baseFor, resolveAsset, names as harnessNames } from "./harness-target.mjs";
@@ -25,6 +25,29 @@ const ZERO = {
   expected: 0,
 };
 
+// Entries inside a harness skills/ or agents/ dir that link into this repo even though
+// no expected asset for this target claims them (e.g. a deleted or unsupported asset).
+function countOrphans(base, expectedDests) {
+  let orphans = 0;
+  for (const sub of ["skills", "agents"]) {
+    const dir = path.join(base, sub);
+    if (!fs.existsSync(dir)) continue;
+    for (const entry of fs.readdirSync(dir)) {
+      if (entry.startsWith(".") || entry === "README.md") continue;
+      const full = path.join(dir, entry);
+      if (expectedDests.has(full)) continue;
+      try {
+        if (!fs.lstatSync(full).isSymbolicLink()) continue;
+        const target = path.resolve(dir, fs.readlinkSync(full));
+        if (inside(target)) orphans += 1;
+      } catch {
+        continue;
+      }
+    }
+  }
+  return orphans;
+}
+
 /**
  * health({ targets = names, bases = {} } = {}) →
  * [{ target, present, linked, missing, dangling, foreign, copy, orphan, drifted, expected }]
@@ -37,6 +60,7 @@ export function health({ targets = harnessNames, bases = {} } = {}) {
   return targets.map((targetName) => {
     const base = baseFor(targetName, bases[targetName]);
     const counts = { ...ZERO };
+    const expectedDests = new Set();
     for (const type of ["skill", "agent"]) {
       for (const name of assetNames(type)) {
         const assetPath = type === "skill" ? `skills/${name}` : `agents/${name}.md`;
@@ -44,6 +68,7 @@ export function health({ targets = harnessNames, bases = {} } = {}) {
         if (!catalogueIndex.supports(targetName, assetPath)) continue;
         counts.expected += 1;
         const resolved = resolveAsset(targetName, type, name, bases[targetName]);
+        expectedDests.add(resolved.dest);
         const state = linkState(resolved.dest, path.join(root, assetPath));
         if (state.state === "copy") {
           counts.copy += 1;
@@ -53,6 +78,8 @@ export function health({ targets = harnessNames, bases = {} } = {}) {
         }
       }
     }
-    return { target: targetName, present: fs.existsSync(base), ...counts };
+    const present = fs.existsSync(base);
+    if (present) counts.orphan += countOrphans(base, expectedDests);
+    return { target: targetName, present, ...counts };
   });
 }

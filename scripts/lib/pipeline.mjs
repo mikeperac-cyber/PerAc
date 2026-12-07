@@ -36,9 +36,10 @@ export function graph() {
   const successors = new Map();
   const referenced = new Set();
 
-  const entries = names("skill").map((name) => {
+  const entries = names("skill").flatMap((name) => {
     const assetPath = `skills/${name}`;
     const file = path.join(root, assetPath, "SKILL.md");
+    if (!fs.existsSync(file)) return [];
     // A path that does not exist is crossReferences' finding; following it here would
     // report the same typo twice, once as a step and once as a missing asset.
     const next = [...fs.readFileSync(file, "utf8").matchAll(NEXT)]
@@ -48,7 +49,7 @@ export function graph() {
       problems.push(`${assetPath}: names ${next.length} next steps — one successor per skill`);
     }
     const waiver = String(frontmatter(file)?.pipeline ?? "").trim().toLowerCase() === "none";
-    return { assetPath, next: next[0] ?? null, waiver };
+    return [{ assetPath, next: next[0] ?? null, waiver }];
   });
 
   for (const entry of entries) {

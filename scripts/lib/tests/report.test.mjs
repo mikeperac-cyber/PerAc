@@ -186,7 +186,7 @@ test("a baseline diff is drawn as deltas and the names that moved", () => {
         warnings: 0,
         notes: 0,
         evals: 1,
-        evalTasks: 1,
+        evalTasks: -1,
         unaccounted: -1,
         newAssets: ["skills/c"],
         removedAssets: [],
@@ -196,10 +196,34 @@ test("a baseline diff is drawn as deltas and the names that moved", () => {
     }),
   );
   assert.match(html, /Since the baseline/);
-  assert.match(html, /\+1<\/span> assets/);
-  assert.match(html, /-2<\/span> problems/);
+  assert.match(html, /class="delta">\+1<\/span> assets/);
+  assert.match(html, /class="delta is-down">-2<\/span> problems/);
+  assert.match(html, /class="delta is-down">\+1<\/span> eval results/);
+  assert.match(html, /class="delta is-up">-1<\/span> eval tasks/);
   assert.match(html, /skills\/c/);
   assert.match(html, /New findings \(1\)/);
+});
+
+test("findings render even without details and escape severity attributes", () => {
+  const html = render(
+    data({
+      findings: { problems: ["skills/a: broken"], warnings: [], notes: [] },
+    }),
+  );
+  assert.match(html, /skills\/a: broken/);
+  assert.doesNotMatch(html, /No problems/);
+
+  const escaped = render(
+    data({
+      findings: {
+        problems: ["bad"],
+        warnings: [],
+        notes: [],
+        details: [{ rule: "x", severity: 'problem" onclick="x', message: "bad" }],
+      },
+    }),
+  );
+  assert.doesNotMatch(escaped, /onclick="x"/);
 });
 
 test("the page says which machine panels were not scanned", () => {

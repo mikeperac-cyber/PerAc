@@ -10,11 +10,10 @@
 //   node scripts/evals.mjs run <task> --model sonnet [--timeout 300] [--json]
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import { root, rel, frontmatter } from "./lib/workspace.mjs";
 import { exists } from "./lib/catalog.mjs";
 import * as evidence from "./lib/evidence.mjs";
-import { HARNESSES, argvFor, runDir, withAssetPrompt, writeRun } from "./lib/evals-run.mjs";
+import { HARNESSES, argvFor, runDir, spawnHarness, withAssetPrompt, writeRun } from "./lib/evals-run.mjs";
 import { parseOrExit } from "./lib/cli.mjs";
 
 const SPEC = {
@@ -69,6 +68,12 @@ for (const file of files) {
   tasks.push({ name, file: `evals/tasks/${file}`, asset: meta.asset, repeats: meta.repeats ?? "1", prompt, criteria });
 }
 
+const COMMANDS = ["run", "record", "sheet"];
+if (command && !COMMANDS.includes(command)) {
+  console.error(`error: unknown command "${command}" — expected ${COMMANDS.join(", ")}`);
+  process.exit(2);
+}
+
 if (command === "run") {
   if (!wanted) {
     console.error(`error: name a task — available: ${tasks.map((entry) => entry.name).join(", ")}`);
@@ -88,7 +93,11 @@ if (command === "run") {
 
   const harness = args.options.harness ?? "claude";
   const model = args.options.model ?? "";
-  const timeout = Number(args.options.timeout) || 300;
+  const timeout = Number(args.options.timeout);
+  if (!Number.isFinite(timeout) || timeout <= 0) {
+    console.error(`error: --timeout "${args.options.timeout}" must be a positive number of seconds`);
+    process.exit(2);
+  }
   if (!args.flags.prepare && !model) {
     console.error("error: --model <name> is required to run — the result has to record which model it judged");
     process.exit(2);
@@ -139,7 +148,7 @@ if (command === "run") {
   for (const [name, systemPrompt] of runs) {
     const argv = argvFor(harness, { model, prompt: task.prompt, systemPrompt });
     const started = Date.now();
-    const result = spawnSync(harness, argv, {
+    const result = spawnHarness(harness, argv, {
       encoding: "utf8",
       timeout: timeout * 1000,
       maxBuffer: 64 * 1024 * 1024,
@@ -162,10 +171,19 @@ if (command === "run") {
     });
     if (exit !== 0) failed += 1;
     summary.push({ run: name, exit, ms, file: rel(file) });
-    console.log(`${exit === 0 ? "✓" : "✗"} ${name}: exit ${exit}, ${(ms / 1000).toFixed(1)}s → ${rel(file)}`);
+    const progress = `${exit === 0 ? "✓" : "✗"} ${name}: exit ${exit}, ${(ms / 1000).toFixed(1)}s → ${rel(file)}`;
+    if (args.flags.json) console.error(progress);
+    else console.log(progress);
   }
 
-  if (args.flags.json) console.log(JSON.stringify({ task: task.name, dir: rel(dir), runs: summary }, null, 2));
+  if (args.flags.json) {
+    console.log(JSON.stringify({ task: task.name, dir: rel(dir), runs: summary }, null, 2));
+    if (failed) {
+      console.error(`\n${failed} run(s) did not finish — nothing to grade yet`);
+      process.exit(1);
+    }
+    process.exit(0);
+  }
   if (failed) {
     console.error(`\n${failed} run(s) did not finish — nothing to grade yet`);
     process.exit(1);
@@ -174,7 +192,11 @@ if (command === "run") {
   console.log(`  node scripts/evals.mjs record ${task.name}`);
   process.exit(0);
 }
-if (command === "record" && wanted) {
+if (command === "record") {
+  if (!wanted) {
+    console.error(`error: name a task — available: ${tasks.map((entry) => entry.name).join(", ")}`);
+    process.exit(1);
+  }
   const task = tasks.find((entry) => entry.name === wanted);
   if (!task) {
     console.error(`error: no task "${wanted}"${tasks.length ? ` — available: ${tasks.map((entry) => entry.name).join(", ")}` : ""}`);
@@ -217,7 +239,11 @@ if (command === "record" && wanted) {
   process.exit(0);
 }
 
-if (command === "sheet" && wanted) {
+if (command === "sheet") {
+  if (!wanted) {
+    console.error(`error: name a task — available: ${tasks.map((entry) => entry.name).join(", ")}`);
+    process.exit(1);
+  }
   const task = tasks.find((entry) => entry.name === wanted);
   if (!task) {
     console.error(`error: no task "${wanted}"${tasks.length ? ` — available: ${tasks.map((entry) => entry.name).join(", ")}` : ""}`);

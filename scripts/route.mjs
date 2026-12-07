@@ -6,11 +6,10 @@
 //   node scripts/route.mjs --model sonnet        # one call: a model routes every case
 //   node scripts/route.mjs --min 0.8             # exit 1 below that accuracy
 //   node scripts/route.mjs --json
-import { spawnSync } from "node:child_process";
 import { assets } from "./lib/catalog.mjs";
 import * as catalogueIndex from "./lib/index.mjs";
 import { parseOrExit } from "./lib/cli.mjs";
-import { argvFor } from "./lib/evals-run.mjs";
+import { argvFor, spawnHarness } from "./lib/evals-run.mjs";
 import { load, lexicalRoute, buildPrompt, parseAnswers, score, confusions } from "./lib/route.mjs";
 
 const SPEC = {
@@ -28,6 +27,11 @@ const args = parseOrExit(process.argv.slice(2), SPEC);
 const min = args.options.min === undefined ? null : Number(args.options.min);
 if (min !== null && !(min >= 0 && min <= 1)) {
   console.error(`error: --min "${args.options.min}" must be between 0 and 1`);
+  process.exit(2);
+}
+const timeout = Number(args.options.timeout);
+if (!Number.isFinite(timeout) || timeout <= 0) {
+  console.error(`error: --timeout "${args.options.timeout}" must be a positive number of seconds`);
   process.exit(2);
 }
 
@@ -57,9 +61,9 @@ if (args.options.model) {
   const prompt = buildPrompt(rows, cases);
   const argv = argvFor("claude", { model: args.options.model, prompt });
   const started = Date.now();
-  const result = spawnSync("claude", argv, {
+  const result = spawnHarness("claude", argv, {
     encoding: "utf8",
-    timeout: (Number(args.options.timeout) || 300) * 1000,
+    timeout: timeout * 1000,
     maxBuffer: 16 * 1024 * 1024,
   });
   if (result.error || result.status !== 0) {

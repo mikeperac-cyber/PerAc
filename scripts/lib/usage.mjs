@@ -148,27 +148,22 @@ export function scan({ days = 0, source = "all", roots = null } = {}) {
     stats.set(key, current);
   };
 
-  // Which asset a name belongs to. A name that is not in here is somebody else's skill,
-  // so it is not a hit — this is what keeps `code-reviewer` from counting as `code-review`.
-  const kind = new Map();
-  for (const name of names("skill")) kind.set(name, "skill");
-  for (const name of names("agent")) kind.set(name, "agent");
+  // Keep skills and agents separate so an agent sharing a skill's name never shadows it.
+  // A name outside these sets is somebody else's asset, so it is not a hit.
+  const known = {
+    skill: new Set(names("skill")),
+    agent: new Set(names("agent")),
+  };
 
-  // What each literal records. `subagent_type` names an agent, so a skill name appearing
-  // there is a delegation to somebody else, not a load of that skill.
-  const loads = new Map([
-    ['"skill"', "skill"],
-    ["subagent_type", "agent"],
-    ["Skill(", "skill"],
-  ]);
-
-  // The three ways a transcript records a mention, each anchored on the literal that
-  // introduces it. Matching the buffer against a literal and reading a short window of
-  // it is what replaced a regex pass over every line: 232k lines, 28 patterns, 16 seconds.
+  // The ways a transcript records a mention, each anchored on the literal that
+  // introduces it (including backslash-escaped JSON arguments written by Codex).
+  // Matching the buffer against a literal and reading a short window of it replaced a
+  // regex pass over every line: 232k lines, 28 patterns, 16 seconds.
   const forms = [
-    { needle: '"skill"', pattern: /^"skill"\s*:\s*"([a-z0-9-]+)"/ },
-    { needle: "subagent_type", pattern: /^subagent_type"\s*:\s*"([a-z0-9-]+)"/ },
-    { needle: "Skill(", pattern: /^Skill\(\s*([a-z0-9-]+)/ },
+    { needle: '"skill"', type: "skill", pattern: /^"skill"\s*:\s*"([a-z0-9-]+)"/ },
+    { needle: '\\"skill\\"', type: "skill", pattern: /^\\"skill\\"\s*:\s*\\"([a-z0-9-]+)\\"/ },
+    { needle: "subagent_type", type: "agent", pattern: /^subagent_type\\?"\s*:\s*\\?"([a-z0-9-]+)\\?"/ },
+    { needle: "Skill(", type: "skill", pattern: /^Skill\(\s*([a-z0-9-]+)/ },
   ].map((form) => ({ ...form, mark: Buffer.from(form.needle, "utf8") }));
 
   let lines = 0;
@@ -192,20 +187,18 @@ export function scan({ days = 0, source = "all", roots = null } = {}) {
         // A name is short, so 96 bytes of context are enough to read it and decide.
         const window = buffer.subarray(at, Math.min(at + 96, buffer.length)).toString("latin1");
         const match = form.pattern.exec(window);
-        if (match) {
-          const type = kind.get(match[1]);
-          if (type === loads.get(form.needle)) {
-            const start = buffer.lastIndexOf(10, at);
-            let line = parsed.get(start);
-            if (!line) {
-              line = readLine(buffer, start);
-              parsed.set(start, line);
-            }
-            // `Skill(name)` is how an older transcript rendered the call in text; it
-            // carries no record to check, so the literal itself is the evidence.
-            const recorded = line.refs.some((ref) => ref.type === type && ref.name === match[1]);
-            if (recorded || form.needle === "Skill(") bump(type, match[1], line.time);
+        if (match && known[form.type].has(match[1])) {
+          const start = buffer.lastIndexOf(10, at);
+          let line = parsed.get(start);
+          if (!line) {
+            line = readLine(buffer, start);
+            parsed.set(start, line);
           }
+          const inWindow = cutoff === 0 || line.time === 0 || line.time >= cutoff;
+          // `Skill(name)` is how an older transcript rendered the call in text; it
+          // carries no record to check, so the literal itself is the evidence.
+          const recorded = line.refs.some((ref) => ref.type === form.type && ref.name === match[1]);
+          if (inWindow && (recorded || form.needle === "Skill(")) bump(form.type, match[1], line.time);
         }
         at = buffer.indexOf(form.mark, at + 1);
       }

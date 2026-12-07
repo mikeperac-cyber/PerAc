@@ -57,10 +57,18 @@ const hook = hookPlan({
 });
 const enableHook = hook.action === "enable";
 
+let failed = 0;
+let hookEnabled = false;
 console.log(`wiring ${root} for ${targetName}${apply ? "" : " (dry run)"}`);
 if (enableHook && apply) {
   const result = git("config", "core.hooksPath", "hooks");
-  console.log(result.ok ? "✓ pre-commit hook enabled (core.hooksPath = hooks)" : `✗ could not enable the hook: ${result.err}`);
+  if (result.ok) {
+    hookEnabled = true;
+    console.log("✓ pre-commit hook enabled (core.hooksPath = hooks)");
+  } else {
+    failed += 1;
+    console.error(`✗ could not enable the hook: ${result.err || "git config failed"}`);
+  }
 } else if (enableHook) {
   console.log(`· would enable the pre-commit hook: git config core.hooksPath hooks`);
 } else {
@@ -75,7 +83,6 @@ if (enableHook && apply) {
 const targetArgs = ["--target", targetName];
 if (args.options.dest) targetArgs.push("--dest", args.options.dest);
 
-let failed = 0;
 const step = (label, script, extra = []) => {
   console.log(`\n── ${label}`);
   const result = spawnSync(process.execPath, [path.join(root, "scripts", script), ...extra], {
@@ -99,6 +106,6 @@ if (failed) {
 if (!apply) {
   console.log("\ndry run — nothing changed. Re-run with --apply to wire this clone.");
 } else {
-  const hookNote = hook.action === "done" ? "hook already on" : enableHook ? "hook enabled" : "hook left as-is";
+  const hookNote = hook.action === "done" ? "hook already on" : hookEnabled ? "hook enabled" : "hook left as-is";
   console.log(`\n✓ workspace wired: links in place, ${hookNote}, tree valid.`);
 }

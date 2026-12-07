@@ -44,7 +44,8 @@ const oneLine = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
 
 function cursorRule(item) {
   // `globs:` empty and `alwaysApply: false` make Cursor choose the rule by description.
-  return `---\ndescription: ${oneLine(item.description)}\nglobs:\nalwaysApply: false\n---\n\n${item.body}\n`;
+  // JSON string quoting is valid YAML and protects colons or leading syntax characters.
+  return `---\ndescription: ${JSON.stringify(oneLine(item.description))}\nglobs:\nalwaysApply: false\n---\n\n${item.body}\n`;
 }
 
 function singleFile(title, items) {
@@ -65,7 +66,12 @@ function singleFile(title, items) {
 /** The files a target needs, as [{ file, content }] with paths relative to the output root. */
 export function render(target, items) {
   if (target === "cursor") {
-    return items.map((item) => ({ file: `.cursor/rules/${item.name}.mdc`, content: cursorRule(item) }));
+    const counts = new Map();
+    for (const item of items) counts.set(item.name, (counts.get(item.name) ?? 0) + 1);
+    return items.map((item) => {
+      const slug = counts.get(item.name) > 1 ? `${item.type}-${item.name}` : item.name;
+      return { file: `.cursor/rules/${slug}.mdc`, content: cursorRule(item) };
+    });
   }
   if (target === "agents-md") return [{ file: "AGENTS.md", content: singleFile("Agent skills", items) }];
   if (target === "gemini") return [{ file: "GEMINI.md", content: singleFile("Agent skills", items) }];

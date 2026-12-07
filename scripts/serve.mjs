@@ -45,7 +45,14 @@ const links = flags.links ? health() : null;
 const server = http.createServer((request, response) => {
   // The URL is parsed, not compared as a string: `/?q=review` is the page with a filter,
   // not a 404. Any other path still is one.
-  const url = new URL(request.url, `http://127.0.0.1:${server.address().port}`);
+  let url;
+  try {
+    url = new URL(request.url, `http://127.0.0.1:${server.address().port}`);
+  } catch {
+    response.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+    response.end("bad request");
+    return;
+  }
   if (request.method !== "GET" || url.pathname !== "/") {
     response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
     response.end("not found");
@@ -57,7 +64,15 @@ const server = http.createServer((request, response) => {
     response.end(`unknown layout "${layout}" — expected signal or editorial`);
     return;
   }
-  const body = render(snapshot({ mentioned, links }), { layout });
+  let body;
+  try {
+    body = render(snapshot({ mentioned, links }), { layout });
+  } catch (error) {
+    console.error(`error: failed to render report (${error.message})`);
+    response.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
+    response.end("internal server error");
+    return;
+  }
   response.writeHead(200, {
     "content-type": "text/html; charset=utf-8",
     "cache-control": "no-store",

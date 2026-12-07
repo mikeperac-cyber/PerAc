@@ -44,20 +44,30 @@ test("bin/perac runs a command with its own flags", () => {
   assert.match(result.stdout, /no backups/);
 });
 
-test("perac report writes a self-contained document", () => {
-  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "perac-report-")), "report.html");
-  const result = run("bin/perac", "report", "--out", out);
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(fs.readFileSync(out, "utf8"), /^<!doctype html>/i);
-  assert.match(result.stdout, /report\.html|\.html/);
+test("perac report writes a self-contained document and creates parent dirs", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "perac-report-"));
+  try {
+    const out = path.join(dir, "nested", "report.html");
+    const result = run("bin/perac", "report", "--out", out);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(fs.readFileSync(out, "utf8"), /^<!doctype html>/i);
+    assert.match(result.stdout, /report\.html|\.html/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("perac report refuses a layout it does not have", () => {
-  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "perac-report-")), "report.html");
-  const result = run("bin/perac", "report", "--layout", "neon", "--out", out);
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /neon/);
-  assert.equal(fs.existsSync(out), false);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "perac-report-"));
+  try {
+    const out = path.join(dir, "report.html");
+    const result = run("bin/perac", "report", "--layout", "neon", "--out", out);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /neon/);
+    assert.equal(fs.existsSync(out), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("perac serve answers the document on loopback", async () => {
@@ -91,29 +101,38 @@ test("perac serve answers the document on loopback", async () => {
 
 test("perac report --json is a snapshot a later run can compare against", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "perac-baseline-"));
-  const baseline = path.join(dir, "baseline.json");
-  const out = path.join(dir, "report.html");
-  const first = run("bin/perac", "report", "--json");
-  assert.equal(first.status, 0, first.stderr);
-  const parsed = JSON.parse(first.stdout);
-  assert.equal(typeof parsed.stats.assets, "number");
-  assert.equal(parsed.since, undefined, "a baseline is not itself a diff");
-  assert.ok(Array.isArray(parsed.catalogue) && parsed.catalogue.length > 0);
-  fs.writeFileSync(baseline, first.stdout);
+  try {
+    const baseline = path.join(dir, "baseline.json");
+    const out = path.join(dir, "report.html");
+    const first = run("bin/perac", "report", "--json");
+    assert.equal(first.status, 0, first.stderr);
+    const parsed = JSON.parse(first.stdout);
+    assert.equal(typeof parsed.stats.assets, "number");
+    assert.equal(parsed.since, undefined, "a baseline is not itself a diff");
+    assert.ok(Array.isArray(parsed.catalogue) && parsed.catalogue.length > 0);
+    fs.writeFileSync(baseline, first.stdout);
 
-  const second = run("bin/perac", "report", "--baseline", baseline, "--out", out);
-  assert.equal(second.status, 0, second.stderr);
-  const html = fs.readFileSync(out, "utf8");
-  assert.match(html, /Since the baseline/);
-  assert.match(html, />0<\/span> assets/, "an unchanged run reports no movement");
+    const second = run("bin/perac", "report", "--baseline", baseline, "--out", out);
+    assert.equal(second.status, 0, second.stderr);
+    const html = fs.readFileSync(out, "utf8");
+    assert.match(html, /Since the baseline/);
+    assert.match(html, />0<\/span> assets/, "an unchanged run reports no movement");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a report never carries a machine-specific absolute path", () => {
-  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "perac-path-")), "report.html");
-  assert.equal(run("bin/perac", "report", "--out", out).status, 0);
-  const html = fs.readFileSync(out, "utf8");
-  assert.doesNotMatch(html, /[A-Za-z]:[\\/]Users[\\/]/);
-  assert.doesNotMatch(html, /\/(?:Users|home)\/[A-Za-z0-9._-]{2,}\//);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "perac-path-"));
+  try {
+    const out = path.join(dir, "report.html");
+    assert.equal(run("bin/perac", "report", "--out", out).status, 0);
+    const html = fs.readFileSync(out, "utf8");
+    assert.doesNotMatch(html, /[A-Za-z]:[\\/]Users[\\/]/);
+    assert.doesNotMatch(html, /\/(?:Users|home)\/[A-Za-z0-9._-]{2,}\//);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("check --json reports the same verdict as a machine-readable object", () => {
@@ -134,6 +153,22 @@ test("a bad value is refused before the command does any work", () => {
   assert.equal(target.status, 2);
   assert.match(target.stderr, /unknown target "bogus"/);
   assert.equal(target.stdout, "", "nothing is announced for a target that does not exist");
+
+  const badCmd = run("scripts/evals.mjs", "bogus");
+  assert.equal(badCmd.status, 2);
+  assert.match(badCmd.stderr, /unknown command "bogus"/);
+
+  const missingTask = run("scripts/evals.mjs", "record");
+  assert.equal(missingTask.status, 1);
+  assert.match(missingTask.stderr, /name a task/);
+
+  const badEvalTimeout = run("scripts/evals.mjs", "run", "code-review-guard", "--model", "x", "--timeout", "-5");
+  assert.equal(badEvalTimeout.status, 2);
+  assert.match(badEvalTimeout.stderr, /--timeout/);
+
+  const badRouteTimeout = run("scripts/route.mjs", "--timeout", "abc");
+  assert.equal(badRouteTimeout.status, 2);
+  assert.match(badRouteTimeout.stderr, /--timeout/);
 });
 
 test("evals run leaves no run directory for a harness it cannot drive", () => {

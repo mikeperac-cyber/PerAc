@@ -11,6 +11,7 @@
 //   node scripts/report.mjs --json         # the same snapshot, stable, for a committed baseline
 //   node scripts/report.mjs --baseline last.json   # the page, with what changed since
 import fs from "node:fs";
+import path from "node:path";
 import { parseOrExit } from "./lib/cli.mjs";
 import { diffSnapshots, snapshot } from "./lib/report-data.mjs";
 import { render } from "./lib/report.mjs";
@@ -57,9 +58,10 @@ if (flags.json) {
 const html = render(data, { layout: options.layout });
 
 try {
+  fs.mkdirSync(path.dirname(path.resolve(options.out)), { recursive: true });
   fs.writeFileSync(options.out, html);
-} catch {
-  console.error(`error: cannot write ${options.out}`);
+} catch (error) {
+  console.error(`error: cannot write ${options.out} (${error.message})`);
   process.exit(1);
 }
 

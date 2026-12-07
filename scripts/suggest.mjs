@@ -32,7 +32,11 @@ for (const [name, value] of [["min", min], ["top", top]]) {
 
 const { files, prompts } = collect({ source: "claude" });
 if (files === 0) {
-  console.log("no Claude transcripts found — nothing to mine");
+  if (args.flags.json) {
+    console.log(JSON.stringify({ files: 0, prompts: 0, min, groups: [] }, null, 2));
+  } else {
+    console.log("no Claude transcripts found — nothing to mine");
+  }
   process.exit(0);
 }
 
