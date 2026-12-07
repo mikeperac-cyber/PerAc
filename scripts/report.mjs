@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Write the workspace report as one self-contained HTML file.
+// Write the workspace report as one self-contained HTML file, or its snapshot as JSON.
 //
 // The page is rendered fully before anything is written, so a failure leaves no
 // half-written file. `serve.mjs` renders the same document from the same two modules.
@@ -7,18 +7,23 @@
 //   node scripts/report.mjs
 //   node scripts/report.mjs --layout editorial --out site/report.html
 //   node scripts/report.mjs --usage        # also scan transcripts (slow)
+//   node scripts/report.mjs --links        # also read the harness links (machine-specific)
+//   node scripts/report.mjs --json         # the same snapshot, stable, for a committed baseline
+//   node scripts/report.mjs --baseline last.json   # the page, with what changed since
 import fs from "node:fs";
 import { parseOrExit } from "./lib/cli.mjs";
-import { snapshot } from "./lib/report-data.mjs";
+import { diffSnapshots, snapshot } from "./lib/report-data.mjs";
 import { render } from "./lib/report.mjs";
+import { health } from "./lib/link-health.mjs";
 
 const SPEC = {
   name: "scripts/report.mjs",
-  summary: "Write the workspace report as one HTML file.",
-  flags: ["usage"],
+  summary: "Write the workspace report as one HTML file, or its snapshot as JSON.",
+  flags: ["usage", "json", "links"],
   options: {
     layout: { label: "<signal|editorial>", default: "signal" },
     out: { label: "<path>", default: "report.html" },
+    baseline: { label: "<path>" },
   },
 };
 
@@ -29,8 +34,27 @@ if (options.layout !== "signal" && options.layout !== "editorial") {
   process.exit(1);
 }
 
+const data = snapshot({ usage: flags.usage, links: flags.links ? health() : null });
+
+if (options.baseline) {
+  let previous;
+  try {
+    previous = JSON.parse(fs.readFileSync(options.baseline, "utf8"));
+  } catch (error) {
+    console.error(`error: cannot read baseline ${options.baseline} (${error.message})`);
+    process.exit(1);
+  }
+  data.since = diffSnapshots(previous, data);
+}
+
+// JSON first: a snapshot is what a caller diffing two runs wants, not an HTML file.
+if (flags.json) {
+  console.log(JSON.stringify(data, null, 2));
+  process.exit(0);
+}
+
 // Render before writing: an unwritable path fails with no output file at all.
-const html = render(snapshot({ usage: flags.usage }), { layout: options.layout });
+const html = render(data, { layout: options.layout });
 
 try {
   fs.writeFileSync(options.out, html);

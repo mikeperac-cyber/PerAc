@@ -68,7 +68,13 @@ node scripts/index.mjs --fix           # rewrite descriptions, append missing ro
 node scripts/graph.mjs --mermaid       # the pipeline as a diagram (--dot, --json)
 node scripts/report.mjs                # write report.html: the whole workspace, ranked
 node scripts/report.mjs --layout editorial  # the same page, as a light editorial
+node scripts/report.mjs --usage        # also scan the transcripts for last use
+node scripts/report.mjs --links        # also read the harness link state (machine-specific)
+node scripts/report.mjs --json         # the snapshot alone, for a committed baseline
+node scripts/report.mjs --baseline last.json   # the same page, plus what changed since
 node scripts/serve.mjs                 # the same page on http://127.0.0.1:8787
+node scripts/serve.mjs --usage --links # the live page, machine data scanned once
+                                       # filter with /?q=review&status=active
 node scripts/doctor.mjs --backups      # what link/import replaced, and when
 node scripts/doctor.mjs --fix          # what it can repair; add --apply to do it
 node scripts/usage.mjs --deprecated    # assets marked deprecated, and their usage

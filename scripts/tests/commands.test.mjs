@@ -78,9 +78,42 @@ test("perac serve answers the document on loopback", async () => {
     assert.match(page.headers.get("content-type"), /text\/html/);
     assert.match(await page.text(), /<!doctype html>/i);
     assert.equal((await fetch(`${url}/nope`)).status, 404);
+
+    // A query string is the page with a filter, not a 404 — the client script reads it.
+    const filtered = await fetch(`${url}/?q=review&status=active`);
+    assert.equal(filtered.status, 200);
+    assert.match(await filtered.text(), /id="filter-search"/);
+    assert.equal((await fetch(`${url}/?layout=neon`)).status, 400, "an unknown layout is refused, not ignored");
   } finally {
     child.kill();
   }
+});
+
+test("perac report --json is a snapshot a later run can compare against", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "perac-baseline-"));
+  const baseline = path.join(dir, "baseline.json");
+  const out = path.join(dir, "report.html");
+  const first = run("bin/perac", "report", "--json");
+  assert.equal(first.status, 0, first.stderr);
+  const parsed = JSON.parse(first.stdout);
+  assert.equal(typeof parsed.stats.assets, "number");
+  assert.equal(parsed.since, undefined, "a baseline is not itself a diff");
+  assert.ok(Array.isArray(parsed.catalogue) && parsed.catalogue.length > 0);
+  fs.writeFileSync(baseline, first.stdout);
+
+  const second = run("bin/perac", "report", "--baseline", baseline, "--out", out);
+  assert.equal(second.status, 0, second.stderr);
+  const html = fs.readFileSync(out, "utf8");
+  assert.match(html, /Since the baseline/);
+  assert.match(html, />0<\/span> assets/, "an unchanged run reports no movement");
+});
+
+test("a report never carries a machine-specific absolute path", () => {
+  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "perac-path-")), "report.html");
+  assert.equal(run("bin/perac", "report", "--out", out).status, 0);
+  const html = fs.readFileSync(out, "utf8");
+  assert.doesNotMatch(html, /[A-Za-z]:[\\/]Users[\\/]/);
+  assert.doesNotMatch(html, /\/(?:Users|home)\/[A-Za-z0-9._-]{2,}\//);
 });
 
 test("check --json reports the same verdict as a machine-readable object", () => {
