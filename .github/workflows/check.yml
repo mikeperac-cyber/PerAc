@@ -6,9 +6,7 @@ on:
 
 jobs:
   validate:
-    name: validate workspace (${{ matrix.os }})
-    # Windows is where symlinks fall back to copies, and macOS is where the POSIX
-    # symlink branch runs on the platform it is most likely to be used from.
+    name: test workspace (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -16,26 +14,11 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: node --test scripts/lib/tests scripts/tests
-      - run: node scripts/check.mjs
-      - run: node scripts/evals.mjs --check
-
-  mcp-template:
-    name: typecheck mcp template
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: mcp/_template
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-      - run: bun install --frozen-lockfile
-      - run: bunx tsc --noEmit
-      - run: bun run build
-      - run: node scripts/mcp-test.mjs _template
-        working-directory: .
+      - name: Install Linux Tauri dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace

@@ -1,9 +1,0 @@
-{
-  "name": "_template",
-  "version": "0.1.0",
-  "description": "Bundle of skills, agents and MCP servers that belong together.",
-  "skills": [],
-  "agents": [],
-  "mcp": [],
-  "harnesses": ["claude"]
-}
