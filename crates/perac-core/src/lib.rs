@@ -8,6 +8,7 @@ pub mod evals;
 pub mod harness;
 pub mod index;
 pub mod link_state;
+pub mod mcp;
 pub mod profiles;
 pub mod provider;
 pub mod prune;
