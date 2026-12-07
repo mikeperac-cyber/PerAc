@@ -87,7 +87,14 @@ fn scan_parses_claude_and_codex_escaped_json_and_enforces_per_line_days_cutoff()
     assert_eq!(scan_1d.lines, 6);
     assert_eq!(
         scan_1d.unsupported_sources,
-        vec!["cursor".to_string(), "gemini".to_string()]
+        vec![
+            "cursor".to_string(),
+            "gemini".to_string(),
+            "opencode".to_string(),
+            "windsurf".to_string(),
+            "cline".to_string(),
+            "copilot".to_string(),
+        ]
     );
 
     fn find_row<'a>(

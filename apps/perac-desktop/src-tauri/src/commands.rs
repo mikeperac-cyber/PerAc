@@ -706,6 +706,7 @@ pub fn sync_harnesses_with_bases(
             mcp_servers: Vec::new(),
             force: false,
             apply,
+            ..Default::default()
         },
     )
     .map_err(map_err)
@@ -1139,6 +1140,7 @@ pub fn sync_plugin_with_bases(
             mcp_servers: Vec::new(),
             force: false,
             apply,
+            ..Default::default()
         },
     )
     .map_err(map_err)

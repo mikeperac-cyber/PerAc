@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::harness::{self, HarnessKind, McpServerSpec};
+use crate::harness::{self, HarnessKind, HarnessScope, McpServerSpec};
 use crate::{AssetType, Catalog, IndexTable, PeracError, Profile, Status, Workspace};
 
 /// Configuration for planning or applying workspace assets and MCP servers to harnesses.
@@ -15,6 +15,10 @@ pub struct SyncOptions {
     #[serde(default)]
     pub plugin: Option<String>,
     pub mcp_servers: Vec<McpServerSpec>,
+    #[serde(default)]
+    pub scope: HarnessScope,
+    #[serde(default)]
+    pub copy_only: bool,
     pub force: bool,
     pub apply: bool,
 }
@@ -43,10 +47,10 @@ pub struct SyncReport {
 /// Dry-run by default (`opts.apply == false`): never mutates harness directories or configs.
 /// Skips `Status::Deprecated` assets and honours `INDEX.md` harness support columns.
 pub fn plan_and_apply(ws: &Workspace, opts: &SyncOptions) -> Result<SyncReport, PeracError> {
-    let targets = normalize_targets(&opts.targets);
+    let targets = resolve_sync_targets(&opts.targets, &opts.base_overrides);
     let table = load_optional_index(ws)?;
 
-    let (raw_skills, raw_agents) =
+    let (raw_skills, raw_agents, raw_mcps) =
         select_assets(ws, opts.profile.as_deref(), opts.plugin.as_deref())?;
     let mut skipped = Vec::new();
     let mut warnings = Vec::new();
@@ -67,6 +71,26 @@ pub fn plan_and_apply(ws: &Workspace, opts: &SyncOptions) -> Result<SyncReport, 
         &mut skipped,
         &mut warnings,
     );
+    let mcps = filter_active_assets(
+        ws,
+        table.as_ref(),
+        AssetType::Mcp,
+        raw_mcps,
+        &mut skipped,
+        &mut warnings,
+    );
+
+    let explicit_mcp_names: BTreeSet<&str> =
+        opts.mcp_servers.iter().map(|s| s.name.as_str()).collect();
+    let mut workspace_mcps = Vec::new();
+    for name in mcps {
+        if explicit_mcp_names.contains(name.as_str()) {
+            continue;
+        }
+        if let Some(spec) = Catalog::load_mcp_manifest(ws, &name)? {
+            workspace_mcps.push((Catalog::path_of(AssetType::Mcp, &name), spec));
+        }
+    }
 
     let skill_set: BTreeSet<&str> = skills.iter().map(String::as_str).collect();
     let agent_set: BTreeSet<&str> = agents.iter().map(String::as_str).collect();
@@ -95,8 +119,15 @@ pub fn plan_and_apply(ws: &Workspace, opts: &SyncOptions) -> Result<SyncReport, 
 
                 let collides =
                     skill_set.contains(name.as_str()) && agent_set.contains(name.as_str());
-                let action = adapter.sync_asset(
-                    ws, &base, asset_type, name, collides, opts.force, opts.apply,
+                let action = adapter.sync_asset_with_options(
+                    ws,
+                    &base,
+                    asset_type,
+                    name,
+                    collides,
+                    opts.force,
+                    opts.copy_only,
+                    opts.apply,
                 )?;
                 if action.action == "copied (developer mode off)" && !warned_dev_mode {
                     warnings.push(
@@ -109,10 +140,28 @@ pub fn plan_and_apply(ws: &Workspace, opts: &SyncOptions) -> Result<SyncReport, 
         }
 
         for spec in &opts.mcp_servers {
-            let reg = adapter.register_mcp(&base, spec, opts.apply)?;
+            let reg = adapter.register_mcp_in_scope(&base, opts.scope, spec, opts.apply)?;
             actions.push(SyncAction {
                 harness: kind,
                 asset: format!("mcp/{}", spec.name),
+                action: reg.action,
+                applied: reg.applied,
+                backup: reg.backup,
+            });
+        }
+
+        for (asset_path, spec) in &workspace_mcps {
+            if table
+                .as_ref()
+                .is_some_and(|t| !t.supports(kind.as_str(), asset_path))
+            {
+                skipped.push(format!("{asset_path} (not for {kind})"));
+                continue;
+            }
+            let reg = adapter.register_mcp_in_scope(&base, opts.scope, spec, opts.apply)?;
+            actions.push(SyncAction {
+                harness: kind,
+                asset: asset_path.clone(),
                 action: reg.action,
                 applied: reg.applied,
                 backup: reg.backup,
@@ -126,6 +175,33 @@ pub fn plan_and_apply(ws: &Workspace, opts: &SyncOptions) -> Result<SyncReport, 
         skipped,
         warnings,
     })
+}
+
+fn resolve_sync_targets(
+    requested: &[HarnessKind],
+    base_overrides: &BTreeMap<HarnessKind, PathBuf>,
+) -> Vec<HarnessKind> {
+    if !requested.is_empty() {
+        return normalize_targets(requested);
+    }
+
+    let detected: Vec<HarnessKind> = HarnessKind::ALL
+        .iter()
+        .copied()
+        .filter(|&kind| {
+            let base = base_overrides
+                .get(&kind)
+                .cloned()
+                .unwrap_or_else(|| harness::adapter(kind).default_root());
+            base.exists()
+        })
+        .collect();
+
+    if detected.is_empty() {
+        HarnessKind::CORE.to_vec()
+    } else {
+        detected
+    }
 }
 
 pub(crate) fn normalize_targets(targets: &[HarnessKind]) -> Vec<HarnessKind> {
@@ -150,19 +226,19 @@ pub(crate) fn load_optional_index(ws: &Workspace) -> Result<Option<IndexTable>, 
     Ok(Some(IndexTable::load(ws)?))
 }
 
+#[allow(clippy::type_complexity)]
 fn select_assets(
     ws: &Workspace,
     profile_name: Option<&str>,
     plugin_name: Option<&str>,
-) -> Result<(Vec<String>, Vec<String>), PeracError> {
+) -> Result<(Vec<String>, Vec<String>, Vec<String>), PeracError> {
     if profile_name.is_some() && plugin_name.is_some() {
         return Err(PeracError::Validation(
             "cannot specify both profile and plugin — choose one".to_string(),
         ));
     }
     if let Some(name) = plugin_name {
-        let (skills, agents, _mcp) = crate::plugins::resolve_asset_selection(ws, name)?;
-        return Ok((skills, agents));
+        return crate::plugins::resolve_asset_selection(ws, name);
     }
     if let Some(name) = profile_name {
         let profile = Profile::load(ws, name)?;
@@ -176,11 +252,13 @@ fn select_assets(
         Ok((
             profile.select(ws, AssetType::Skill),
             profile.select(ws, AssetType::Agent),
+            profile.select(ws, AssetType::Mcp),
         ))
     } else {
         Ok((
             Catalog::names(ws, AssetType::Skill),
             Catalog::names(ws, AssetType::Agent),
+            Catalog::names(ws, AssetType::Mcp),
         ))
     }
 }

@@ -7,7 +7,9 @@ use crate::PeracError;
 use crate::link_state::normalize_link_target;
 
 /// Supported harness target identifiers across PerAc.
-pub const HARNESS_NAMES: &[&str] = &["claude", "codex", "cursor", "gemini"];
+pub const HARNESS_NAMES: &[&str] = &[
+    "claude", "codex", "cursor", "gemini", "opencode", "windsurf", "cline", "copilot",
+];
 
 /// A configured PerAc workspace rooted at a local directory.
 #[derive(Debug, Clone)]

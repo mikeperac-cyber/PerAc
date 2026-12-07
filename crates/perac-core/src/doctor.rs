@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::harness::{
     self, HarnessAdapter, HarnessKind, McpCheckState, backup_existing_dest,
-    create_or_fallback_copy, render_cursor_mdc, write_cursor_mdc,
+    create_or_fallback_copy, render_generated_asset, write_generated_file,
 };
 use crate::link_state::{
     LinkStatus, backup_path, is_link_or_junction, normalize_link_target, remove_link_only,
@@ -132,6 +132,11 @@ pub fn audit(ws: &Workspace, opts: &DoctorOptions) -> Result<DoctorReport, Perac
         let present = base.exists();
 
         let mut health = HarnessHealth::new(kind, present);
+        if !present {
+            per_harness.push(health);
+            continue;
+        }
+
         let mut claimed_dests = BTreeSet::new();
 
         for asset in &prepared_assets {
@@ -139,14 +144,6 @@ pub fn audit(ws: &Workspace, opts: &DoctorOptions) -> Result<DoctorReport, Perac
                 .as_ref()
                 .is_some_and(|t| !t.supports(kind.as_str(), &asset.asset_path))
             {
-                continue;
-            }
-
-            if !present {
-                if !asset.deprecated {
-                    health.expected += 1;
-                    health.missing += 1;
-                }
                 continue;
             }
 
@@ -189,9 +186,7 @@ pub fn audit(ws: &Workspace, opts: &DoctorOptions) -> Result<DoctorReport, Perac
             )?;
         }
 
-        if present {
-            count_orphans(ws, kind, &base, &claimed_dests, &mut health, &mut warnings);
-        }
+        count_orphans(ws, kind, &base, &claimed_dests, &mut health, &mut warnings);
 
         audit_mcps(
             adapter.as_ref(),
@@ -240,8 +235,8 @@ fn process_asset_status(
         LinkStatus::Missing => health.missing += 1,
         LinkStatus::Dangling { target } => {
             if ctx.opts.fix {
-                if kind == HarnessKind::Cursor {
-                    if repair_cursor_mdc(ctx, health, repairs)? {
+                if kind.uses_generated_rules() {
+                    if repair_generated_rule(ctx, health, repairs)? {
                         return Ok(());
                     }
                 } else if ctx.opts.apply {
@@ -288,9 +283,9 @@ fn process_asset_status(
             ));
         }
         LinkStatus::Copy { drifted: true } => {
-            if kind == HarnessKind::Cursor
+            if kind.uses_generated_rules()
                 && ctx.opts.fix
-                && repair_cursor_mdc(ctx, health, repairs)?
+                && repair_generated_rule(ctx, health, repairs)?
             {
                 return Ok(());
             }
@@ -360,7 +355,7 @@ fn process_asset_status(
     Ok(())
 }
 
-fn repair_cursor_mdc(
+fn repair_generated_rule(
     ctx: &AuditContext<'_>,
     health: &mut HarnessHealth,
     repairs: &mut Vec<RepairItem>,
@@ -369,12 +364,12 @@ fn repair_cursor_mdc(
         let Some(dest) = ctx.dest else {
             return Ok(false);
         };
-        let entry_rel = Catalog::entry_of(ctx.asset_type, ctx.name);
-        let raw = fs::read_to_string(ctx.ws.confine(&entry_rel)?)?;
-        let desc = Catalog::describe(ctx.ws, ctx.asset_type, ctx.name).unwrap_or_default();
-        let expected = render_cursor_mdc(&desc, &raw);
+        let Some(expected) = render_generated_asset(ctx.ws, ctx.kind, ctx.asset_type, ctx.name)?
+        else {
+            return Ok(false);
+        };
         let backup = backup_existing_dest(dest)?;
-        write_cursor_mdc(dest, &expected)?;
+        write_generated_file(dest, &expected)?;
         health.linked += 1;
         repairs.push(RepairItem {
             harness: ctx.kind,
@@ -415,7 +410,7 @@ fn count_orphans(
     health: &mut HarnessHealth,
     warnings: &mut Vec<String>,
 ) {
-    for sub in ["skills", "agents"] {
+    for sub in ["skills", "agents", "rules", "instructions"] {
         let dir = base.join(sub);
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;

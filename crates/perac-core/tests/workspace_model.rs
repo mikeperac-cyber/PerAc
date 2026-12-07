@@ -301,7 +301,12 @@ fn starter_template_loads_all_skills_and_agent() {
 
 #[test]
 fn catalog_and_workspace_helpers_behave_consistently() {
-    assert_eq!(HARNESS_NAMES, &["claude", "codex", "cursor", "gemini"]);
+    assert_eq!(
+        HARNESS_NAMES,
+        &[
+            "claude", "codex", "cursor", "gemini", "opencode", "windsurf", "cline", "copilot"
+        ]
+    );
     assert!(Catalog::is_valid_name("alpha-1"));
     assert!(!Catalog::is_valid_name("_template"));
     assert!(!Catalog::is_valid_name("-bad"));

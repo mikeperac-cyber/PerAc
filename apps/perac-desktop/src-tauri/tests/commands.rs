@@ -799,9 +799,34 @@ fn list_provider_models_works_for_openai_compat_and_settings_rejects_whitespace_
     let handle = thread::spawn(move || {
         for _ in 0..2 {
             if let Ok((mut stream, _)) = listener.accept() {
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let mut req_buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut header_end = None;
+                while let Ok(n) = stream.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    req_buf.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                    }
+                    if let Some(end) = header_end {
+                        let headers = String::from_utf8_lossy(&req_buf[..end]).to_ascii_lowercase();
+                        let content_len = headers
+                            .lines()
+                            .find_map(|line| {
+                                line.strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if req_buf.len() >= end + content_len {
+                            break;
+                        }
+                    }
+                }
+                let req = String::from_utf8_lossy(&req_buf);
                 let body = if req.starts_with("GET /v1/models ") {
                     r#"{"data":[{"id":"qwen2.5-coder"},{"id":"llama-3.2"}]}"#.to_string()
                 } else if req.starts_with("POST /v1/chat/completions ") {

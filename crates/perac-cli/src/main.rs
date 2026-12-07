@@ -74,21 +74,16 @@ enum Commands {
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 enum TargetArg {
+    All,
     Claude,
     Codex,
     Cursor,
     Gemini,
-}
-
-impl From<TargetArg> for HarnessKind {
-    fn from(value: TargetArg) -> Self {
-        match value {
-            TargetArg::Claude => HarnessKind::Claude,
-            TargetArg::Codex => HarnessKind::Codex,
-            TargetArg::Cursor => HarnessKind::Cursor,
-            TargetArg::Gemini => HarnessKind::Gemini,
-        }
-    }
+    #[value(name = "opencode")]
+    OpenCode,
+    Windsurf,
+    Cline,
+    Copilot,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +93,11 @@ enum SourceArg {
     Codex,
     Cursor,
     Gemini,
+    #[value(name = "opencode")]
+    OpenCode,
+    Windsurf,
+    Cline,
+    Copilot,
 }
 
 impl From<SourceArg> for UsageSource {
@@ -108,6 +108,10 @@ impl From<SourceArg> for UsageSource {
             SourceArg::Codex => UsageSource::Codex,
             SourceArg::Cursor => UsageSource::Cursor,
             SourceArg::Gemini => UsageSource::Gemini,
+            SourceArg::OpenCode => UsageSource::OpenCode,
+            SourceArg::Windsurf => UsageSource::Windsurf,
+            SourceArg::Cline => UsageSource::Cline,
+            SourceArg::Copilot => UsageSource::Copilot,
         }
     }
 }
@@ -574,16 +578,30 @@ fn resolve_targets_and_bases(
     targets: &[TargetArg],
     dest: Option<&Path>,
 ) -> Result<(Vec<HarnessKind>, BTreeMap<HarnessKind, PathBuf>), CliError> {
-    let mut kinds: Vec<HarnessKind> = targets.iter().copied().map(HarnessKind::from).collect();
+    let mut kinds = Vec::new();
+    for &target in targets {
+        match target {
+            TargetArg::All => kinds.extend(HarnessKind::ALL),
+            TargetArg::Claude => kinds.push(HarnessKind::Claude),
+            TargetArg::Codex => kinds.push(HarnessKind::Codex),
+            TargetArg::Cursor => kinds.push(HarnessKind::Cursor),
+            TargetArg::Gemini => kinds.push(HarnessKind::Gemini),
+            TargetArg::OpenCode => kinds.push(HarnessKind::OpenCode),
+            TargetArg::Windsurf => kinds.push(HarnessKind::Windsurf),
+            TargetArg::Cline => kinds.push(HarnessKind::Cline),
+            TargetArg::Copilot => kinds.push(HarnessKind::Copilot),
+        }
+    }
     kinds.sort();
     kinds.dedup();
 
     let mut base_overrides = BTreeMap::new();
     if let Some(dest_path) = dest {
         if kinds.is_empty() {
-            return Err(CliError::Usage(
-                "--dest requires a single --target <claude|codex|cursor|gemini>".to_string(),
-            ));
+            return Err(CliError::Usage(format!(
+                "--dest requires a single --target <{}>",
+                perac_core::HARNESS_NAMES.join("|")
+            )));
         }
         if kinds.len() > 1 {
             return Err(CliError::Usage(
@@ -652,6 +670,7 @@ fn run_init(explicit_ws: Option<&Path>, json: bool, args: InitArgs) -> Result<()
             mcp_servers: vec![mcp_spec],
             force: false,
             apply: args.apply,
+            ..Default::default()
         },
     )?;
 
@@ -720,6 +739,7 @@ fn run_sync(explicit_ws: Option<&Path>, json: bool, args: SyncArgs) -> Result<()
             mcp_servers: Vec::new(),
             force: args.force,
             apply: args.apply,
+            ..Default::default()
         },
     )?;
 
@@ -745,7 +765,7 @@ fn print_sync_summary(report: &perac_core::SyncReport) {
                 .map(|b| format!(" (backup: {b})"))
                 .unwrap_or_default();
             println!(
-                "  {:<7} {:<24} {}{}",
+                "  {:<8} {:<24} {}{}",
                 item.harness, item.action, item.asset, suffix
             );
         }
@@ -788,7 +808,7 @@ fn run_doctor(explicit_ws: Option<&Path>, json: bool, args: DoctorArgs) -> Resul
 fn print_doctor_summary(report: &perac_core::DoctorReport) {
     for h in &report.per_harness {
         println!(
-            "  {:<7} present={:<5} linked={} missing={} dangling={} foreign={} copy={} drifted={} orphan={}",
+            "  {:<8} present={:<5} linked={} missing={} dangling={} foreign={} copy={} drifted={} orphan={}",
             h.target,
             h.present,
             h.linked,

@@ -1258,3 +1258,91 @@ fn cli_init_supports_plugin_and_rejects_profile_plus_plugin() {
     assert!(!claude_dest.join("agents/asset-auditor.md").exists());
     assert!(!claude_dest.join("agents/evolution-coach.md").exists());
 }
+
+#[test]
+fn cli_supports_eight_harness_targets_and_sources() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("workspace");
+    let ws_str = ws.to_str().unwrap();
+
+    let init_claude = tmp.path().join("init-claude/.claude");
+    let init_out = run_perac(&[
+        "--workspace",
+        ws_str,
+        "init",
+        "--starter",
+        "--target",
+        "claude",
+        "--dest",
+        init_claude.to_str().unwrap(),
+    ]);
+    assert_eq!(init_out.status.code(), Some(0), "{}", stderr_str(&init_out));
+
+    // `--target all` with `--dest` must exit 2 because `all` expands to 8 targets.
+    let bad_all_dest = run_perac(&[
+        "--workspace",
+        ws_str,
+        "sync",
+        "--target",
+        "all",
+        "--dest",
+        tmp.path().join("bad").to_str().unwrap(),
+    ]);
+    assert_eq!(bad_all_dest.status.code(), Some(2));
+
+    for (target, expected_file) in [
+        ("opencode", "skills/librarian/SKILL.md"),
+        ("windsurf", "rules/librarian.md"),
+        ("cline", "rules/librarian.md"),
+        ("copilot", "instructions/librarian.instructions.md"),
+    ] {
+        let dest = tmp.path().join(format!("{target}-home"));
+        let dest_str = dest.to_str().unwrap();
+        let sync_out = run_perac(&[
+            "--workspace",
+            ws_str,
+            "sync",
+            "--target",
+            target,
+            "--dest",
+            dest_str,
+            "--apply",
+            "--json",
+        ]);
+        assert_eq!(
+            sync_out.status.code(),
+            Some(0),
+            "sync --target {target} failed: {}",
+            stderr_str(&sync_out)
+        );
+        assert!(
+            dest.join(expected_file).is_file(),
+            "missing {expected_file} for --target {target}"
+        );
+
+        let doc_out = run_perac(&[
+            "--workspace",
+            ws_str,
+            "doctor",
+            "--target",
+            target,
+            "--dest",
+            dest_str,
+            "--json",
+        ]);
+        assert_eq!(doc_out.status.code(), Some(0), "{}", stderr_str(&doc_out));
+        assert_eq!(parse_stdout_json(&doc_out)["ok"], json!(true));
+
+        let usage_out = run_perac(&["--workspace", ws_str, "usage", "--source", target, "--json"]);
+        assert_eq!(
+            usage_out.status.code(),
+            Some(0),
+            "usage --source {target} failed: {}",
+            stderr_str(&usage_out)
+        );
+        assert_eq!(
+            parse_stdout_json(&usage_out)["unsupportedSources"],
+            json!([target])
+        );
+    }
+}

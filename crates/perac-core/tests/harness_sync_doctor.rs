@@ -71,6 +71,16 @@ fn make_harness_bases(root: &Path) -> BTreeMap<HarnessKind, PathBuf> {
     map.insert(HarnessKind::Codex, root.join("codex/.codex"));
     map.insert(HarnessKind::Cursor, root.join("cursor/.cursor"));
     map.insert(HarnessKind::Gemini, root.join("gemini/.gemini"));
+    map.insert(
+        HarnessKind::OpenCode,
+        root.join("opencode/.config/opencode"),
+    );
+    map.insert(
+        HarnessKind::Windsurf,
+        root.join("windsurf/.codeium/windsurf"),
+    );
+    map.insert(HarnessKind::Cline, root.join("cline/.cline"));
+    map.insert(HarnessKind::Copilot, root.join("copilot/.copilot"));
     map
 }
 
@@ -100,6 +110,7 @@ fn dry_run_sync_never_mutates_harness_directory() {
             }],
             force: false,
             apply: false,
+            ..Default::default()
         },
     )
     .expect("dry-run sync should succeed");
@@ -160,6 +171,7 @@ fn sync_and_doctor_work_across_claude_codex_cursor_and_gemini() {
             }],
             force: false,
             apply: true,
+            ..Default::default()
         },
     )
     .expect("apply sync should succeed");
@@ -663,6 +675,7 @@ fn sync_honors_profiles_harness_filtering_cursor_collision_and_portable_json() {
             mcp_servers: vec![],
             force: false,
             apply: true,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -827,6 +840,7 @@ fn dry_run_sync_with_force_plans_relink_for_mismatched_intra_workspace_link() {
             mcp_servers: vec![],
             force: false,
             apply: false,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -848,6 +862,7 @@ fn dry_run_sync_with_force_plans_relink_for_mismatched_intra_workspace_link() {
             mcp_servers: vec![],
             force: true,
             apply: false,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -877,6 +892,7 @@ fn dry_run_sync_with_force_plans_relink_for_mismatched_intra_workspace_link() {
             mcp_servers: vec![],
             force: true,
             apply: true,
+            ..Default::default()
         },
     )
     .unwrap();

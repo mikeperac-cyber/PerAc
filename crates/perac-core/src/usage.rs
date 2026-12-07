@@ -34,6 +34,10 @@ pub enum UsageSource {
     Codex,
     Cursor,
     Gemini,
+    OpenCode,
+    Windsurf,
+    Cline,
+    Copilot,
 }
 
 impl UsageSource {
@@ -45,6 +49,10 @@ impl UsageSource {
             UsageSource::Codex => "codex",
             UsageSource::Cursor => "cursor",
             UsageSource::Gemini => "gemini",
+            UsageSource::OpenCode => "opencode",
+            UsageSource::Windsurf => "windsurf",
+            UsageSource::Cline => "cline",
+            UsageSource::Copilot => "copilot",
         }
     }
 
@@ -55,6 +63,10 @@ impl UsageSource {
             UsageSource::Codex => &[HarnessKind::Codex],
             UsageSource::Cursor => &[HarnessKind::Cursor],
             UsageSource::Gemini => &[HarnessKind::Gemini],
+            UsageSource::OpenCode => &[HarnessKind::OpenCode],
+            UsageSource::Windsurf => &[HarnessKind::Windsurf],
+            UsageSource::Cline => &[HarnessKind::Cline],
+            UsageSource::Copilot => &[HarnessKind::Copilot],
         }
     }
 }
@@ -75,8 +87,12 @@ impl FromStr for UsageSource {
             "codex" => Ok(UsageSource::Codex),
             "cursor" => Ok(UsageSource::Cursor),
             "gemini" => Ok(UsageSource::Gemini),
+            "opencode" => Ok(UsageSource::OpenCode),
+            "windsurf" => Ok(UsageSource::Windsurf),
+            "cline" => Ok(UsageSource::Cline),
+            "copilot" => Ok(UsageSource::Copilot),
             other => Err(PeracError::Validation(format!(
-                "unknown usage source \"{other}\" — expected all, claude, codex, cursor, gemini"
+                "unknown usage source \"{other}\" — expected all, claude, codex, cursor, gemini, opencode, windsurf, cline, copilot"
             ))),
         }
     }
@@ -375,7 +391,12 @@ pub(crate) fn resolve_transcript_roots(
                     roots.push(h.join(".codex").join("sessions"));
                 }
             }
-            HarnessKind::Cursor | HarnessKind::Gemini => {
+            HarnessKind::Cursor
+            | HarnessKind::Gemini
+            | HarnessKind::OpenCode
+            | HarnessKind::Windsurf
+            | HarnessKind::Cline
+            | HarnessKind::Copilot => {
                 unsupported.push(kind.as_str().to_string());
             }
         }

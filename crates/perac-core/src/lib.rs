@@ -45,7 +45,7 @@ pub use guide::{
     PillarScore, TaskGuidance, WorkflowStep,
 };
 pub use harness::{
-    HarnessAdapter, HarnessKind, McpCheckState, McpRegistrationStatus, McpServerSpec,
+    HarnessAdapter, HarnessKind, HarnessScope, McpCheckState, McpRegistrationStatus, McpServerSpec,
 };
 pub use import::{ImportOptions, ImportReport, ImportedAssetPreview, run_import};
 pub use index::{IndexRow, IndexTable, Status};
