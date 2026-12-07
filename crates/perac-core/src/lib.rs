@@ -9,6 +9,7 @@ pub mod evals;
 pub mod evolve;
 pub mod guide;
 pub mod harness;
+pub mod hooks;
 pub mod import;
 pub mod index;
 pub mod link_state;
@@ -47,6 +48,10 @@ pub use guide::{
 };
 pub use harness::{
     HarnessAdapter, HarnessKind, HarnessScope, McpCheckState, McpRegistrationStatus, McpServerSpec,
+};
+pub use hooks::{
+    GuardrailAction, GuardrailPolicy, GuardrailRule, HookFormat, HookInstallStatus, HookOutcome,
+    TelemetryEvent,
 };
 pub use import::{ImportOptions, ImportReport, ImportedAssetPreview, run_import};
 pub use index::{IndexRow, IndexTable, Status};

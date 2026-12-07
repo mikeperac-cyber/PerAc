@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -15,6 +15,8 @@ use serde_json::{Map, Value};
 use walkdir::WalkDir;
 
 use crate::harness::HarnessKind;
+use crate::hooks::TelemetryEvent;
+use crate::link_state::is_link_or_junction;
 use crate::prune::{collect_eval_result_assets, format_utc_date};
 use crate::{AssetType, Catalog, IndexTable, PeracError, Status, Workspace};
 
@@ -124,6 +126,8 @@ pub struct UsageScan {
     pub lines: usize,
     pub rows: Vec<UsageRow>,
     pub unsupported_sources: Vec<String>,
+    #[serde(default)]
+    pub guardrail_events: usize,
 }
 
 /// Skill or agent with no recorded invocation within the configured window.
@@ -251,16 +255,18 @@ pub fn scan(ws: &Workspace, opts: &UsageOptions) -> UsageScan {
     let now_ms = opts.now_ms.unwrap_or_else(|| Utc::now().timestamp_millis());
     let cutoff_ms = (opts.days > 0).then(|| days_cutoff_ms(now_ms, opts.days));
 
-    let (scan_roots, unsupported_sources) = resolve_transcript_roots(opts.source, &opts.roots);
+    let (scan_roots, unsupported_sources) =
+        resolve_transcript_root_entries(opts.source, &opts.roots);
     let known_skills: HashSet<String> = Catalog::names(ws, AssetType::Skill).into_iter().collect();
     let known_agents: HashSet<String> = Catalog::names(ws, AssetType::Agent).into_iter().collect();
 
     let mut files = 0usize;
     let mut lines = 0usize;
     let mut stats: HashMap<(AssetType, String), UsageRow> = HashMap::new();
+    let mut native_files_by_harness: HashMap<HarnessKind, usize> = HashMap::new();
     let mut buf = Vec::with_capacity(4096);
 
-    for root in scan_roots {
+    for (kind, root) in scan_roots {
         if !root.exists() {
             continue;
         }
@@ -278,6 +284,7 @@ pub fn scan(ws: &Workspace, opts: &UsageOptions) -> UsageScan {
             }
 
             files += 1;
+            *native_files_by_harness.entry(kind).or_insert(0) += 1;
 
             if let Some(cutoff) = cutoff_ms
                 && let Ok(meta) = entry.metadata()
@@ -344,6 +351,20 @@ pub fn scan(ws: &Workspace, opts: &UsageOptions) -> UsageScan {
         }
     }
 
+    let telemetry = merge_telemetry_events(
+        ws,
+        opts.source,
+        cutoff_ms,
+        &native_files_by_harness,
+        &known_skills,
+        &known_agents,
+        &mut stats,
+    );
+    if telemetry.matched_asset_events > 0 {
+        files += 1;
+        lines += telemetry.lines;
+    }
+
     let mut rows: Vec<UsageRow> = stats.into_values().collect();
     rows.sort_by(|a, b| {
         b.count
@@ -357,6 +378,7 @@ pub fn scan(ws: &Workspace, opts: &UsageOptions) -> UsageScan {
         lines,
         rows,
         unsupported_sources,
+        guardrail_events: telemetry.guardrail_events,
     }
 }
 
@@ -371,24 +393,33 @@ pub(crate) fn resolve_transcript_roots(
     source: UsageSource,
     custom_roots: &BTreeMap<HarnessKind, PathBuf>,
 ) -> (Vec<PathBuf>, Vec<String>) {
+    let (entries, unsupported) = resolve_transcript_root_entries(source, custom_roots);
+    let roots = entries.into_iter().map(|(_, path)| path).collect();
+    (roots, unsupported)
+}
+
+fn resolve_transcript_root_entries(
+    source: UsageSource,
+    custom_roots: &BTreeMap<HarnessKind, PathBuf>,
+) -> (Vec<(HarnessKind, PathBuf)>, Vec<String>) {
     let home = dirs::home_dir();
     let mut roots = Vec::new();
     let mut unsupported = Vec::new();
 
     for &kind in source.selected_harnesses() {
         if let Some(custom_root) = custom_roots.get(&kind) {
-            roots.push(custom_root.clone());
+            roots.push((kind, custom_root.clone()));
             continue;
         }
         match kind {
             HarnessKind::Claude => {
                 if let Some(ref h) = home {
-                    roots.push(h.join(".claude").join("projects"));
+                    roots.push((kind, h.join(".claude").join("projects")));
                 }
             }
             HarnessKind::Codex => {
                 if let Some(ref h) = home {
-                    roots.push(h.join(".codex").join("sessions"));
+                    roots.push((kind, h.join(".codex").join("sessions")));
                 }
             }
             HarnessKind::Cursor
@@ -403,6 +434,122 @@ pub(crate) fn resolve_transcript_roots(
     }
 
     (roots, unsupported)
+}
+
+#[derive(Default)]
+struct TelemetryMergeSummary {
+    lines: usize,
+    guardrail_events: usize,
+    matched_asset_events: usize,
+}
+
+fn merge_telemetry_events(
+    ws: &Workspace,
+    source: UsageSource,
+    cutoff_ms: Option<i64>,
+    native_files_by_harness: &HashMap<HarnessKind, usize>,
+    known_skills: &HashSet<String>,
+    known_agents: &HashSet<String>,
+    stats: &mut HashMap<(AssetType, String), UsageRow>,
+) -> TelemetryMergeSummary {
+    let Ok(path) = ws.confine(".perac-telemetry/events.jsonl") else {
+        return TelemetryMergeSummary::default();
+    };
+    let Ok(meta) = fs::symlink_metadata(&path) else {
+        return TelemetryMergeSummary::default();
+    };
+    if is_link_or_junction(&path, &meta) || !meta.is_file() {
+        return TelemetryMergeSummary::default();
+    }
+    let Ok(file) = File::open(&path) else {
+        return TelemetryMergeSummary::default();
+    };
+
+    let mut summary = TelemetryMergeSummary::default();
+    let mut reader = BufReader::new(file);
+    let mut buf = Vec::with_capacity(1024);
+
+    loop {
+        buf.clear();
+        let Ok(bytes_read) = reader.read_until(b'\n', &mut buf) else {
+            break;
+        };
+        if bytes_read == 0 {
+            break;
+        }
+        if buf.iter().all(|&b| b <= 32) {
+            continue;
+        }
+        summary.lines += 1;
+
+        let Ok(ev) = serde_json::from_slice::<TelemetryEvent>(&buf) else {
+            continue;
+        };
+
+        let ts_ms = DateTime::parse_from_rfc3339(ev.ts.trim())
+            .map(|dt| dt.timestamp_millis())
+            .unwrap_or(0);
+        if let Some(cutoff) = cutoff_ms
+            && ts_ms > 0
+            && ts_ms < cutoff
+        {
+            continue;
+        }
+
+        let harness_norm = ev.harness.trim().to_ascii_lowercase();
+        if source != UsageSource::All && harness_norm != source.as_str() {
+            continue;
+        }
+
+        match ev.event.as_str() {
+            "pre-tool" => {
+                if matches!(ev.decision.as_deref(), Some("block" | "warn")) {
+                    summary.guardrail_events += 1;
+                }
+            }
+            "post-tool" => {
+                let Some(ref asset_path) = ev.asset else {
+                    continue;
+                };
+                let native_covered = match harness_norm.as_str() {
+                    "claude" => {
+                        native_files_by_harness
+                            .get(&HarnessKind::Claude)
+                            .copied()
+                            .unwrap_or(0)
+                            > 0
+                    }
+                    "codex" => {
+                        native_files_by_harness
+                            .get(&HarnessKind::Codex)
+                            .copied()
+                            .unwrap_or(0)
+                            > 0
+                    }
+                    _ => false,
+                };
+                if native_covered {
+                    continue;
+                }
+
+                if let Some(skill_name) = asset_path.strip_prefix("skills/") {
+                    if known_skills.contains(skill_name) {
+                        bump(stats, AssetType::Skill, skill_name, ts_ms);
+                        summary.matched_asset_events += 1;
+                    }
+                } else if let Some(agent_raw) = asset_path.strip_prefix("agents/") {
+                    let agent_name = agent_raw.strip_suffix(".md").unwrap_or(agent_raw);
+                    if known_agents.contains(agent_name) {
+                        bump(stats, AssetType::Agent, agent_name, ts_ms);
+                        summary.matched_asset_events += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    summary
 }
 
 pub(crate) fn system_time_ms(t: SystemTime) -> Option<i64> {

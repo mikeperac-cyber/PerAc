@@ -512,6 +512,7 @@ fn usage_unused_and_deprecated_summaries_report_stale_and_retired_assets() {
         lines: 0,
         rows: Vec::new(),
         unsupported_sources: vec!["cursor".to_string()],
+        guardrail_events: 0,
     };
     let cards = prune::scorecard(&ws, &empty_scan, 0, Some(now_ms));
     let before_index = fs::read_to_string(ws.confine("INDEX.md").unwrap()).unwrap();
