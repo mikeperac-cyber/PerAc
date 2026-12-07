@@ -1,0 +1,186 @@
+use std::fmt;
+use std::fs;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Workspace, parse_frontmatter};
+
+/// Asset categories managed in a PerAc workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AssetType {
+    Skill,
+    Agent,
+    Mcp,
+    Plugin,
+}
+
+impl AssetType {
+    /// Returns all asset types in canonical catalog order.
+    pub fn all() -> &'static [AssetType] {
+        &[
+            AssetType::Skill,
+            AssetType::Agent,
+            AssetType::Mcp,
+            AssetType::Plugin,
+        ]
+    }
+
+    /// Returns the lowercase asset type string.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AssetType::Skill => "skill",
+            AssetType::Agent => "agent",
+            AssetType::Mcp => "mcp",
+            AssetType::Plugin => "plugin",
+        }
+    }
+
+    /// Returns the workspace directory name for this asset type.
+    pub fn dir_name(self) -> &'static str {
+        match self {
+            AssetType::Skill => "skills",
+            AssetType::Agent => "agents",
+            AssetType::Mcp => "mcp",
+            AssetType::Plugin => "plugins",
+        }
+    }
+}
+
+impl fmt::Display for AssetType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Discovered asset metadata from the workspace filesystem.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asset {
+    #[serde(rename = "type")]
+    pub asset_type: AssetType,
+    pub name: String,
+    pub path: String,
+    pub description: String,
+}
+
+/// Stateless catalog queries over a `Workspace`.
+pub struct Catalog;
+
+impl Catalog {
+    /// Validates an asset name against `^[a-z0-9][a-z0-9-]*$`.
+    pub fn is_valid_name(name: &str) -> bool {
+        let mut bytes = name.bytes();
+        let Some(first) = bytes.next() else {
+            return false;
+        };
+        if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+            return false;
+        }
+        bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    }
+
+    /// Returns the workspace-relative path used in `INDEX.md` for an asset.
+    pub fn path_of(asset_type: AssetType, name: &str) -> String {
+        match asset_type {
+            AssetType::Skill => format!("skills/{name}"),
+            AssetType::Agent => format!("agents/{name}.md"),
+            AssetType::Mcp => format!("mcp/{name}"),
+            AssetType::Plugin => format!("plugins/{name}"),
+        }
+    }
+
+    /// Returns the workspace-relative entry file path for an asset.
+    pub fn entry_of(asset_type: AssetType, name: &str) -> String {
+        match asset_type {
+            AssetType::Skill => format!("skills/{name}/SKILL.md"),
+            AssetType::Agent => format!("agents/{name}.md"),
+            AssetType::Mcp => format!("mcp/{name}/package.json"),
+            AssetType::Plugin => format!("plugins/{name}/plugin.json"),
+        }
+    }
+
+    /// Lists sorted asset names of the requested type, skipping `_`, `.`, and `README.md`.
+    pub fn names(ws: &Workspace, asset_type: AssetType) -> Vec<String> {
+        let dir = ws.root().join(asset_type.dir_name());
+        let Ok(entries) = fs::read_dir(dir) else {
+            return Vec::new();
+        };
+
+        let mut names = Vec::new();
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(name_str) = file_name.to_str() else {
+                continue;
+            };
+            if name_str.starts_with('_') || name_str.starts_with('.') || name_str == "README.md" {
+                continue;
+            }
+            let path = entry.path();
+            match asset_type {
+                AssetType::Agent => {
+                    if path.is_file()
+                        && let Some(stem) = name_str.strip_suffix(".md")
+                    {
+                        names.push(stem.to_string());
+                    }
+                }
+                AssetType::Skill | AssetType::Mcp | AssetType::Plugin => {
+                    if path.is_dir() {
+                        names.push(name_str.to_string());
+                    }
+                }
+            }
+        }
+        names.sort();
+        names
+    }
+
+    /// Checks whether an asset's entry file exists inside the workspace.
+    pub fn exists(ws: &Workspace, asset_type: AssetType, name: &str) -> bool {
+        if name.is_empty() || name.contains('/') || name.contains('\\') {
+            return false;
+        }
+        let Ok(path) = ws.confine(&Self::entry_of(asset_type, name)) else {
+            return false;
+        };
+        path.is_file()
+    }
+
+    /// Reads an asset's description from its frontmatter or JSON manifest.
+    pub fn describe(ws: &Workspace, asset_type: AssetType, name: &str) -> Option<String> {
+        if name.is_empty() || name.contains('/') || name.contains('\\') {
+            return None;
+        }
+        let path = ws.confine(&Self::entry_of(asset_type, name)).ok()?;
+        let text = fs::read_to_string(path).ok()?;
+        match asset_type {
+            AssetType::Skill | AssetType::Agent => {
+                parse_frontmatter(&text)?.get("description").cloned()
+            }
+            AssetType::Mcp | AssetType::Plugin => {
+                let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+                json.get("description")
+                    .and_then(|val| val.as_str())
+                    .map(str::to_string)
+            }
+        }
+    }
+
+    /// Discovers all assets across all four categories in sorted order.
+    pub fn assets(ws: &Workspace) -> Vec<Asset> {
+        let mut all = Vec::new();
+        for &asset_type in AssetType::all() {
+            for name in Self::names(ws, asset_type) {
+                let path = Self::path_of(asset_type, &name);
+                let description = Self::describe(ws, asset_type, &name).unwrap_or_default();
+                all.push(Asset {
+                    asset_type,
+                    name,
+                    path,
+                    description,
+                });
+            }
+        }
+        all
+    }
+}

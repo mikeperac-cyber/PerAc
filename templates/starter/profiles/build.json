@@ -1,0 +1,19 @@
+{
+  "description": "Software building in full: frame, diverge, experiment, design, plan, profile, simplify, debug, review, triage, release.",
+  "skills": [
+    "problem-frame",
+    "idea-diverge",
+    "experiment-branch",
+    "design-contract",
+    "ui-design",
+    "implementation-plan",
+    "perf-profile",
+    "simplify",
+    "debug-reproduce",
+    "code-review",
+    "review-triage",
+    "release-notes"
+  ],
+  "agents": [],
+  "mcp": []
+}

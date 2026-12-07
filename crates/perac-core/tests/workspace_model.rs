@@ -1,0 +1,317 @@
+use std::fs;
+use std::path::PathBuf;
+
+use perac_core::{
+    AssetType, Catalog, HARNESS_NAMES, IndexRow, IndexTable, Profile, Status, Workspace,
+    parse_frontmatter,
+};
+
+#[test]
+fn frontmatter_and_index_escaped_pipes_roundtrip() {
+    let fm = parse_frontmatter("---\nname: demo\ndescription: \"Use when a | b\"\n---\n# Body\n")
+        .expect("frontmatter should parse");
+    assert_eq!(fm.get("name").map(String::as_str), Some("demo"));
+    assert_eq!(
+        fm.get("description").map(String::as_str),
+        Some("Use when a | b")
+    );
+
+    let crlf = parse_frontmatter("---\r\nname: 'crlf'\r\n# comment\r\nempty:\r\n---\r\nBody")
+        .expect("CRLF frontmatter should parse");
+    assert_eq!(crlf.get("name").map(String::as_str), Some("crlf"));
+    assert!(!crlf.contains_key("empty"));
+    assert!(parse_frontmatter("no frontmatter here").is_none());
+    assert!(parse_frontmatter("---\nname: unclosed\n").is_none());
+
+    let md = "# Index\n\nIntro prose stays intact.\n\n| Type | Name | Path | What it's for | Harnesses | Status |\n| --- | --- | --- | --- | --- | --- |\n| skill | demo | skills/demo | Use when a \\| b | claude, cursor | active |\n\nFooter note.\n";
+    let mut table = IndexTable::parse(md);
+    assert_eq!(table.rows.len(), 1);
+    assert_eq!(table.rows[0].description, "Use when a | b");
+    assert_eq!(table.rows[0].status, Status::Active);
+    assert_eq!(
+        table.harnesses_for("skills/demo"),
+        Some(vec!["claude".to_string(), "cursor".to_string()])
+    );
+    assert!(table.supports("claude", "skills/demo"));
+    assert!(!table.supports("codex", "skills/demo"));
+    assert!(table.supports("codex", "skills/uncatalogued"));
+
+    let rendered = table.render();
+    assert!(rendered.contains("Intro prose stays intact."));
+    assert!(rendered.contains("Footer note."));
+    assert!(rendered.contains("Use when a \\| b"));
+    let reparsed = IndexTable::parse(&rendered);
+    assert_eq!(reparsed.rows, table.rows);
+    assert_eq!(reparsed.render(), rendered);
+
+    assert!(table.has_path("skills/demo"));
+    assert!(!table.has_path("skills/demo-extra"));
+    assert_eq!(table.status_for("skills/demo"), Some(Status::Active));
+    assert_eq!(table.status_for("skills/missing"), None);
+
+    assert!(
+        table
+            .set_status("skills/demo", Status::Trial)
+            .expect("set_status should succeed")
+    );
+    assert!(
+        !table
+            .set_status("skills/demo", Status::Trial)
+            .expect("unchanged status should return false")
+    );
+    assert_eq!(table.status_for("skills/demo"), Some(Status::Trial));
+
+    let added = table.append_row(IndexRow {
+        asset_type: "agent".to_string(),
+        name: "critic".to_string(),
+        path: "agents/critic.md".to_string(),
+        description: "Use when auditing | diffs".to_string(),
+        harnesses: "—".to_string(),
+        status: Status::Active,
+    });
+    assert!(added);
+    assert!(!table.append_row(IndexRow {
+        asset_type: "agent".to_string(),
+        name: "critic".to_string(),
+        path: "agents/critic.md".to_string(),
+        description: "duplicate".to_string(),
+        harnesses: "—".to_string(),
+        status: Status::Active,
+    }));
+    assert_eq!(table.harnesses_for("agents/critic.md"), None);
+    assert!(table.supports("gemini", "agents/critic.md"));
+
+    let legacy_md = "| Type | Name | Path | What it's for | Harnesses |\n| --- | --- | --- | --- | --- |\n| skill | search | skills/search | Use when searching. | claude |\n";
+    let legacy = IndexTable::parse(legacy_md);
+    assert_eq!(legacy.rows[0].status, Status::Active);
+    let legacy_rendered = legacy.render();
+    assert!(legacy_rendered.lines().next().unwrap().contains("Status"));
+
+    let bad_status_md = "| Type | Name | Path | What it's for | Harnesses | Status |\n| --- | --- | --- | --- | --- | --- |\n| skill | bad | skills/bad | Use when bad. | claude | retired |\n";
+    let mut bad_status = IndexTable::parse(bad_status_md);
+    assert_eq!(
+        bad_status.invalid_statuses(),
+        &[("skills/bad".to_string(), "retired".to_string())]
+    );
+    assert!(bad_status.set_status("skills/bad", Status::Active).unwrap());
+    assert!(bad_status.invalid_statuses().is_empty());
+
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::open(dir.path().to_path_buf()).unwrap();
+    table.save(&ws).expect("save INDEX.md");
+    let loaded = IndexTable::load(&ws).expect("load INDEX.md");
+    assert_eq!(loaded.rows, table.rows);
+}
+
+#[test]
+fn confine_rejects_traversal_and_absolute_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::open(dir.path().to_path_buf()).unwrap();
+
+    assert!(ws.confine("").is_err());
+    assert!(ws.confine(".").is_err());
+    assert!(ws.confine("-flag").is_err());
+    assert!(ws.confine("../secret.txt").is_err());
+    assert!(ws.confine("skills/../../secret.txt").is_err());
+    assert!(ws.confine("/etc/passwd").is_err());
+    assert!(ws.confine("\\etc\\passwd").is_err());
+    assert!(ws.confine("C:\\Windows\\System32").is_err());
+
+    let confined = ws
+        .confine("skills/demo/SKILL.md")
+        .expect("valid relative path should succeed");
+    assert_eq!(ws.rel(&confined), "skills/demo/SKILL.md");
+
+    // Verify symlink escape detection when OS permits creating symlinks
+    let outside = tempfile::tempdir().unwrap();
+    let secret = outside.path().join("secret.txt");
+    fs::write(&secret, "top-secret").unwrap();
+    let skills_dir = dir.path().join("skills");
+    fs::create_dir_all(&skills_dir).unwrap();
+    let escape_link = skills_dir.join("escape");
+
+    #[cfg(unix)]
+    let link_created = std::os::unix::fs::symlink(outside.path(), &escape_link).is_ok();
+    #[cfg(windows)]
+    let link_created = std::os::windows::fs::symlink_dir(outside.path(), &escape_link).is_ok()
+        || std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &escape_link.to_string_lossy(),
+                &outside.path().to_string_lossy(),
+            ])
+            .output()
+            .is_ok_and(|o| o.status.success());
+
+    assert!(
+        link_created,
+        "test requires symlink or Windows junction support"
+    );
+    assert!(ws.confine("skills/escape/secret.txt").is_err());
+}
+
+#[test]
+fn profile_select_expands_wildcard_and_flags_unknowns() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    fs::create_dir_all(root.join("skills/alpha")).unwrap();
+    fs::write(
+        root.join("skills/alpha/SKILL.md"),
+        "---\nname: alpha\ndescription: Use when testing alpha.\n---\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("skills/_template")).unwrap();
+    fs::write(
+        root.join("skills/_template/SKILL.md"),
+        "---\nname: _template\ndescription: Template.\n---\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("agents")).unwrap();
+    fs::write(
+        root.join("agents/reviewer.md"),
+        "---\nname: reviewer\ndescription: Use when reviewing.\n---\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("profiles")).unwrap();
+    fs::write(
+        root.join("profiles/all.json"),
+        r#"{"description":"All","skills":["*"],"agents":["*"],"mcp":[]}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("profiles/bad.json"),
+        r#"{"description":"Bad","skills":["ghost"],"agents":["missing"],"mcp":["phantom"]}"#,
+    )
+    .unwrap();
+
+    let ws = Workspace::open(root.to_path_buf()).unwrap();
+    assert_eq!(
+        Profile::available(&ws),
+        vec!["all".to_string(), "bad".to_string()]
+    );
+
+    let all = Profile::load(&ws, "all").unwrap();
+    assert_eq!(all.select(&ws, AssetType::Skill), vec!["alpha".to_string()]);
+    assert_eq!(
+        all.select(&ws, AssetType::Agent),
+        vec!["reviewer".to_string()]
+    );
+    assert!(all.select(&ws, AssetType::Mcp).is_empty());
+    assert!(all.select(&ws, AssetType::Plugin).is_empty());
+    assert!(all.unknown_entries(&ws).is_empty());
+
+    let bad = Profile::load(&ws, "bad").unwrap();
+    let unknowns = bad.unknown_entries(&ws);
+    assert_eq!(unknowns.len(), 3);
+    assert!(unknowns.iter().any(|u| u.contains("ghost")));
+    assert!(unknowns.iter().any(|u| u.contains("missing")));
+    assert!(unknowns.iter().any(|u| u.contains("phantom")));
+    assert!(Profile::load(&ws, "nonexistent").is_err());
+}
+
+#[test]
+fn starter_template_loads_all_skills_and_agent() {
+    let starter_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../templates/starter");
+    let ws = Workspace::open(starter_root).expect("open templates/starter");
+
+    let assets = Catalog::assets(&ws);
+    let skills: Vec<_> = assets
+        .iter()
+        .filter(|a| a.asset_type == AssetType::Skill)
+        .collect();
+    let agents: Vec<_> = assets
+        .iter()
+        .filter(|a| a.asset_type == AssetType::Agent)
+        .collect();
+    assert_eq!(skills.len(), 13);
+    assert_eq!(agents.len(), 1);
+    assert_eq!(agents[0].name, "asset-auditor");
+    assert!(assets.iter().all(|a| !a.name.starts_with('_')));
+
+    let table = IndexTable::load(&ws).expect("load starter INDEX.md");
+    assert!(!table.has_path("mcp/perac"));
+    assert!(!table.has_path("mcp/_template"));
+    assert!(!table.has_path("plugins/_template"));
+    assert!(!table.has_path("plugins/build"));
+    for asset in &assets {
+        assert!(
+            table.has_path(&asset.path),
+            "missing INDEX.md row for {}",
+            asset.path
+        );
+    }
+
+    for profile_name in Profile::available(&ws) {
+        let profile = Profile::load(&ws, &profile_name).unwrap();
+        assert!(
+            profile.unknown_entries(&ws).is_empty(),
+            "profile {} has unknown entries: {:?}",
+            profile_name,
+            profile.unknown_entries(&ws)
+        );
+    }
+
+    let librarian_text =
+        fs::read_to_string(ws.confine("skills/librarian/SKILL.md").unwrap()).unwrap();
+    let librarian_fm = parse_frontmatter(&librarian_text).unwrap();
+    assert!(!librarian_fm.contains_key("pipeline"));
+}
+
+#[test]
+fn catalog_and_workspace_helpers_behave_consistently() {
+    assert_eq!(HARNESS_NAMES, &["claude", "codex", "cursor", "gemini"]);
+    assert!(Catalog::is_valid_name("alpha-1"));
+    assert!(!Catalog::is_valid_name("_template"));
+    assert!(!Catalog::is_valid_name("-bad"));
+    assert!(!Catalog::is_valid_name("Bad"));
+    assert!(!Catalog::is_valid_name(""));
+
+    assert_eq!(Catalog::path_of(AssetType::Skill, "demo"), "skills/demo");
+    assert_eq!(
+        Catalog::path_of(AssetType::Agent, "critic"),
+        "agents/critic.md"
+    );
+    assert_eq!(Catalog::path_of(AssetType::Mcp, "notes"), "mcp/notes");
+    assert_eq!(
+        Catalog::path_of(AssetType::Plugin, "bundle"),
+        "plugins/bundle"
+    );
+
+    let explicit = PathBuf::from("/custom/ws");
+    assert_eq!(Workspace::resolve_default(Some(explicit.clone())), explicit);
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("skills/incomplete")).unwrap();
+    fs::create_dir_all(root.join("skills/.hidden")).unwrap();
+    fs::write(root.join("skills/README.md"), "# Skills").unwrap();
+    fs::create_dir_all(root.join("mcp/server-a")).unwrap();
+    fs::write(
+        root.join("mcp/server-a/package.json"),
+        r#"{"name":"server-a","version":"0.1.0","description":"MCP server A"}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("plugins/pack-a")).unwrap();
+    fs::write(
+        root.join("plugins/pack-a/plugin.json"),
+        r#"{"name":"pack-a","version":"0.1.0","description":"Plugin pack A"}"#,
+    )
+    .unwrap();
+
+    let ws = Workspace::open(root.to_path_buf()).unwrap();
+    assert_eq!(Catalog::names(&ws, AssetType::Skill), vec!["incomplete"]);
+    assert!(!Catalog::exists(&ws, AssetType::Skill, "incomplete"));
+    assert!(Catalog::exists(&ws, AssetType::Mcp, "server-a"));
+    assert!(Catalog::exists(&ws, AssetType::Plugin, "pack-a"));
+    assert_eq!(
+        Catalog::describe(&ws, AssetType::Mcp, "server-a").as_deref(),
+        Some("MCP server A")
+    );
+    assert_eq!(
+        Catalog::describe(&ws, AssetType::Plugin, "pack-a").as_deref(),
+        Some("Plugin pack A")
+    );
+}
