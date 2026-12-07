@@ -7,16 +7,21 @@ use std::thread;
 
 use perac_core::checks;
 use perac_core::evals::EvalVerdict;
+use perac_core::evolve::ProposalKind;
 use perac_core::harness::HarnessKind;
-use perac_core::{AssetType, IndexTable, Profile, Status, Workspace};
+use perac_core::provider::ProviderKind;
+use perac_core::{AssetType, IndexTable, Profile, Status, Workspace, text};
 use perac_desktop::commands::{
-    WorkspaceStatus, apply_prune_with_roots, build_editor_invocation, get_overview_core,
-    get_settings_core, get_usage_and_prune_with_roots, get_workspace_status_core,
-    import_skill_core, init_workspace_core, list_catalogue_core, list_eval_suite_core,
-    list_ollama_models_core, override_eval_verdict_core, repair_harnesses_with_bases,
-    resolve_editor_path_core, run_eval_core, run_route_core, save_settings_core,
-    select_workspace_core, set_asset_status_core, set_profile_membership_core,
-    sync_harnesses_with_bases,
+    WorkspaceStatus, apply_evolution_core, apply_prune_with_roots, build_editor_invocation,
+    create_asset_core, get_guide_core, get_overview_core, get_settings_core,
+    get_usage_and_prune_with_roots, get_workspace_status_core, import_skill_core,
+    init_workspace_core, list_catalogue_core, list_eval_suite_core, list_evolution_history_core,
+    list_ollama_models_core, list_provider_models_core, mine_prompt_gaps_core,
+    mine_prompt_gaps_with_roots, override_eval_verdict_core, preview_asset_budget_core,
+    propose_evolution_core, recommend_for_task_core, repair_harnesses_with_bases,
+    resolve_editor_path_core, rollback_evolution_core, run_eval_core, run_route_core,
+    run_route_with_provider_core, save_settings_core, select_workspace_core, set_asset_status_core,
+    set_profile_membership_core, sync_harnesses_with_bases, sync_plugin_with_bases,
 };
 use perac_desktop::state::{AppSettings, AppState};
 
@@ -489,4 +494,363 @@ fn import_skill_cleans_up_dest_dir_when_index_is_missing_or_unwriteable() {
     }
 
     fs::set_permissions(&index_path, original_perms).unwrap();
+}
+
+#[test]
+fn guide_and_recommend_for_task_core_work_on_starter() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws_root = dir.path().join("ws");
+    let state = make_test_state(dir.path(), ws_root.clone());
+    init_workspace_core(&state, &ws_root.to_string_lossy(), true).unwrap();
+
+    let overview = get_overview_core(&state).unwrap();
+    assert!(overview.guide.health_score > 0);
+    assert_eq!(overview.guide.pillars.len(), 5);
+    assert!(!overview.guide.grade.is_empty());
+
+    let guide = get_guide_core(&state, false).unwrap();
+    assert!(guide.health_score <= 100);
+    assert_eq!(guide.pillars.len(), 5);
+    assert!(guide.active_assets > 0);
+    assert!(guide.total_tokens > 0);
+    assert!(
+        guide
+            .pillars
+            .iter()
+            .any(|p| p.pillar == "Utilization" && p.summary == "transcripts not scanned")
+    );
+
+    let guidance = recommend_for_task_core(
+        &state,
+        "review a pull request diff for regressions",
+        Some(3),
+    )
+    .unwrap();
+    assert!(!guidance.recommendations.is_empty());
+    assert!(guidance.recommendations.len() <= 3);
+    assert_eq!(guidance.recommendations[0].path, "skills/code-review");
+
+    assert!(recommend_for_task_core(&state, "   ", None).is_err());
+    assert!(recommend_for_task_core(&state, "review code", Some(0)).is_err());
+}
+
+#[test]
+fn evolution_propose_apply_history_rollback_and_gap_mining_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws_root = dir.path().join("ws");
+    let state = make_test_state(dir.path(), ws_root.clone());
+    init_workspace_core(&state, &ws_root.to_string_lossy(), true).unwrap();
+
+    // Scaffold a skill without evals or route cases so offline propose emits concrete proposals.
+    create_asset_core(
+        &state,
+        AssetType::Skill,
+        "deploy-helper",
+        "Use when deploying release artifacts and verifying production rollbacks.",
+        vec!["claude".to_string()],
+        false,
+    )
+    .unwrap();
+
+    let plan = propose_evolution_core(&state, None, None, None, None, Some(50)).unwrap();
+    assert_eq!(plan.provider, "offline");
+    assert!(
+        plan.proposals
+            .iter()
+            .any(|p| p.kind == ProposalKind::CreateEvalTask
+                && p.asset_path == "skills/deploy-helper"),
+        "expected CreateEvalTask proposal for deploy-helper, got: {:?}",
+        plan.proposals
+    );
+
+    let deploy_proposals: Vec<_> = plan
+        .proposals
+        .iter()
+        .filter(|p| p.asset_path == "skills/deploy-helper")
+        .cloned()
+        .collect();
+
+    // Dry-run does not mutate disk or create .perac-evolution/.
+    let dry = apply_evolution_core(&state, &deploy_proposals, false).unwrap();
+    assert!(!dry.apply);
+    assert!(dry.record_id.is_none());
+    assert!(!dry.touched_files.is_empty());
+    assert!(!ws_root.join(".perac-evolution").exists());
+    assert!(!ws_root.join("evals/tasks/deploy-helper.md").exists());
+
+    // Apply writes files and records snapshot.
+    let applied = apply_evolution_core(&state, &deploy_proposals, true).unwrap();
+    assert!(applied.apply);
+    let record_id = applied
+        .record_id
+        .clone()
+        .expect("applied evolution must yield record_id");
+    assert!(!applied.applied_proposals.is_empty());
+    assert!(!state.is_mutating());
+    assert!(ws_root.join("evals/tasks/deploy-helper.md").is_file());
+
+    let hist = list_evolution_history_core(&state).unwrap();
+    assert_eq!(hist.len(), 1);
+    assert_eq!(hist[0].id, record_id);
+    assert!(!hist[0].rolled_back);
+
+    // Rollback dry-run preserves files, then apply restores cleanly.
+    let dry_rb = rollback_evolution_core(&state, &record_id, false).unwrap();
+    assert!(!dry_rb.apply);
+    assert!(ws_root.join("evals/tasks/deploy-helper.md").is_file());
+
+    let rb = rollback_evolution_core(&state, &record_id, true).unwrap();
+    assert!(rb.apply);
+    assert!(!state.is_mutating());
+    assert!(!ws_root.join("evals/tasks/deploy-helper.md").exists());
+
+    let hist_after = list_evolution_history_core(&state).unwrap();
+    assert!(hist_after[0].rolled_back);
+
+    // Isolated transcript gap mining detects recurring uncovered prompt clusters.
+    let claude_root = dir.path().join("claude-transcripts");
+    let codex_root = dir.path().join("codex-transcripts");
+    fs::create_dir_all(claude_root.join("projects/demo")).unwrap();
+    fs::create_dir_all(&codex_root).unwrap();
+    let line = r#"{"type":"user","message":{"role":"user","content":"Generate terraform modules for multi-region Kubernetes clusters"}}"#;
+    fs::write(
+        claude_root.join("projects/demo/session.jsonl"),
+        format!("{line}\n{line}\n{line}\n"),
+    )
+    .unwrap();
+
+    let mut roots = BTreeMap::new();
+    roots.insert(HarnessKind::Claude, claude_root);
+    roots.insert(HarnessKind::Codex, codex_root);
+
+    let gap_report = mine_prompt_gaps_with_roots(&state, Some(0), Some(3), Some(5), roots).unwrap();
+    assert_eq!(gap_report.scanned_files, 1);
+    assert_eq!(gap_report.extracted_prompts, 3);
+    assert!(!gap_report.gaps.is_empty());
+    assert_eq!(gap_report.gaps[0].occurrences, 3);
+
+    assert!(mine_prompt_gaps_core(&state, None, Some(0), None).is_err());
+    assert!(mine_prompt_gaps_core(&state, None, None, Some(0)).is_err());
+}
+
+#[test]
+fn create_asset_preview_budget_and_sync_plugin_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws_root = dir.path().join("ws");
+    let state = make_test_state(dir.path(), ws_root.clone());
+    init_workspace_core(&state, &ws_root.to_string_lossy(), true).unwrap();
+
+    // Preview budget matches token formula and flags collision only against existing carried assets.
+    let catalogue = list_catalogue_core(&state).unwrap();
+    let code_review = catalogue
+        .assets
+        .iter()
+        .find(|a| a.path == "skills/code-review")
+        .expect("starter workspace should contain skills/code-review");
+
+    let preview =
+        preview_asset_budget_core(&state, "code-review-clone", &code_review.description).unwrap();
+    assert_eq!(
+        preview.tokens,
+        text::estimate_tokens(&format!("code-review-clone: {}", code_review.description))
+    );
+    assert!(
+        preview.collisions.iter().any(|c| c.a == "code-review-clone"
+            && c.b == "skills/code-review"
+            && c.similarity >= 0.99),
+        "expected collision with skills/code-review, got: {:?}",
+        preview.collisions
+    );
+
+    // Scaffold a skill with eval + route case and verify workspace checks stay clean.
+    let created = create_asset_core(
+        &state,
+        AssetType::Skill,
+        "incident-triage",
+        "Use when triaging production outages and paging alerts.",
+        vec!["claude".to_string()],
+        true,
+    )
+    .unwrap();
+    assert!(!state.is_mutating());
+    assert_eq!(created.path, "skills/incident-triage");
+    assert_eq!(
+        created.eval_task.as_deref(),
+        Some("evals/tasks/incident-triage.md")
+    );
+    assert_eq!(
+        created.route_file.as_deref(),
+        Some("evals/routes/custom.md")
+    );
+    assert!(created.index_updated);
+
+    // Scaffold a plugin bundle and register incident-triage inside it.
+    create_asset_core(
+        &state,
+        AssetType::Plugin,
+        "ops-pack",
+        "Operations triage bundle",
+        vec!["claude".to_string()],
+        false,
+    )
+    .unwrap();
+    fs::write(
+        ws_root.join("plugins/ops-pack/plugin.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "name": "ops-pack",
+            "version": "0.1.0",
+            "description": "Operations triage bundle",
+            "harnesses": ["claude"],
+            "skills": ["skills/incident-triage"],
+            "agents": [],
+            "mcp": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let updated_cat = list_catalogue_core(&state).unwrap();
+    let plugin = updated_cat
+        .plugins
+        .iter()
+        .find(|p| p.name == "ops-pack")
+        .expect("catalogue.plugins should include ops-pack");
+    assert!(plugin.valid);
+    assert_eq!(plugin.skills, vec!["skills/incident-triage"]);
+
+    let report = checks::run(&Workspace::open(ws_root.clone()).unwrap());
+    assert!(
+        report.ok,
+        "workspace checks should pass: {:?}",
+        report.problems
+    );
+
+    // Scoped plugin sync dry-run & apply.
+    let claude_base = dir.path().join("claude-plugin-home");
+    let mut base_overrides = BTreeMap::new();
+    base_overrides.insert(HarnessKind::Claude, claude_base.clone());
+
+    let dry = sync_plugin_with_bases(
+        &state,
+        "ops-pack",
+        Some(HarnessKind::Claude),
+        false,
+        base_overrides.clone(),
+    )
+    .unwrap();
+    assert!(!dry.apply);
+    assert!(!claude_base.exists());
+    assert!(!state.is_mutating());
+
+    let applied = sync_plugin_with_bases(
+        &state,
+        "ops-pack",
+        Some(HarnessKind::Claude),
+        true,
+        base_overrides,
+    )
+    .unwrap();
+    assert!(applied.apply);
+    assert!(!state.is_mutating());
+    assert!(claude_base.join("skills/incident-triage").exists());
+    assert!(!claude_base.join("skills/code-review").exists());
+}
+
+#[test]
+fn list_provider_models_works_for_openai_compat_and_settings_rejects_whitespace_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws_root = dir.path().join("ws");
+    let state = make_test_state(dir.path(), ws_root.clone());
+    init_workspace_core(&state, &ws_root.to_string_lossy(), true).unwrap();
+
+    // Whitespace-only workspace_path is rejected.
+    let mut bad_settings = get_settings_core(&state);
+    bad_settings.workspace_path = PathBuf::from("   \t ");
+    assert!(save_settings_core(&state, bad_settings).is_err());
+
+    // api_url trims whitespace and turns blank string into None.
+    let mut trimmed_settings = get_settings_core(&state);
+    trimmed_settings.api_url = Some("   ".to_string());
+    let saved_blank = save_settings_core(&state, trimmed_settings).unwrap();
+    assert_eq!(saved_blank.api_url, None);
+
+    // Legacy settings.json without provider/apiUrl deserializes backward-compatibly.
+    let legacy: AppSettings = serde_json::from_str(&format!(
+        r#"{{"workspacePath":"{}","ollamaUrl":"http://127.0.0.1:11434","budgetLimit":800,"staleDays":90}}"#,
+        ws_root.to_string_lossy().replace('\\', "\\\\")
+    ))
+    .unwrap();
+    assert_eq!(legacy.provider, ProviderKind::Ollama);
+    assert_eq!(legacy.api_url, None);
+
+    // Mock OpenAI-compatible HTTP server serving /v1/models and /v1/chat/completions.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        for _ in 0..2 {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body = if req.starts_with("GET /v1/models ") {
+                    r#"{"data":[{"id":"qwen2.5-coder"},{"id":"llama-3.2"}]}"#.to_string()
+                } else if req.starts_with("POST /v1/chat/completions ") {
+                    let picks = serde_json::json!([
+                        "skills/code-review",
+                        "skills/code-review",
+                        "skills/librarian",
+                        "skills/librarian",
+                        "agents/asset-auditor",
+                        "agents/asset-auditor"
+                    ]);
+                    serde_json::json!({
+                        "choices": [{ "message": { "content": picks.to_string() } }]
+                    })
+                    .to_string()
+                } else {
+                    "{}".to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        }
+    });
+
+    let mut openai_settings = get_settings_core(&state);
+    openai_settings.provider = ProviderKind::OpenAiCompat;
+    openai_settings.api_url = Some(format!("  http://{addr}/v1  "));
+    let saved = save_settings_core(&state, openai_settings).unwrap();
+    assert_eq!(saved.provider, ProviderKind::OpenAiCompat);
+    assert_eq!(
+        saved.api_url.as_deref(),
+        Some(format!("http://{addr}/v1").as_str())
+    );
+
+    let models = list_provider_models_core(&state, None, None).unwrap();
+    assert_eq!(models, vec!["llama-3.2", "qwen2.5-coder"]);
+
+    let route_report = run_route_with_provider_core(
+        &state,
+        Some("qwen2.5-coder".to_string()),
+        15,
+        Some(ProviderKind::OpenAiCompat),
+        Some(format!("http://{addr}/v1")),
+    )
+    .unwrap();
+    assert_eq!(route_report.router, "openai-compat:qwen2.5-coder");
+    assert!(route_report.total > 0);
+
+    handle.join().unwrap();
+}
+
+#[test]
+fn build_editor_invocation_treats_quoted_empty_as_none() {
+    let confined = PathBuf::from("skills/code-review/SKILL.md");
+    assert!(build_editor_invocation(Some(r#""""#), &confined).is_none());
+    assert!(build_editor_invocation(Some("''"), &confined).is_none());
+    assert!(build_editor_invocation(Some(r#"  "" --wait  "#), &confined).is_none());
+    assert!(build_editor_invocation(Some(r#""   ""#), &confined).is_none());
 }

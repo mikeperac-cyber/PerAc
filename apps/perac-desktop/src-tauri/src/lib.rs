@@ -53,6 +53,17 @@ pub fn run() {
             commands::override_eval_verdict,
             commands::get_usage_and_prune,
             commands::apply_prune,
+            commands::get_guide,
+            commands::recommend_for_task,
+            commands::propose_evolution,
+            commands::apply_evolution,
+            commands::list_evolution_history,
+            commands::rollback_evolution,
+            commands::mine_prompt_gaps,
+            commands::sync_plugin,
+            commands::create_asset,
+            commands::preview_asset_budget,
+            commands::list_provider_models,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PerAc desktop application");

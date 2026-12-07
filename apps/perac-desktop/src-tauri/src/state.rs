@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use perac_core::provider::OllamaProvider;
+use perac_core::provider::{OllamaProvider, ProviderKind};
 use perac_core::{PeracError, Workspace};
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +16,10 @@ static SETTINGS_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 pub struct AppSettings {
     pub workspace_path: PathBuf,
     pub ollama_url: String,
+    #[serde(default)]
+    pub provider: ProviderKind,
+    #[serde(default)]
+    pub api_url: Option<String>,
     pub budget_limit: Option<usize>,
     pub stale_days: u64,
 }
@@ -25,6 +29,8 @@ impl Default for AppSettings {
         Self {
             workspace_path: Workspace::resolve_default(None),
             ollama_url: OllamaProvider::new(None).base_url().to_string(),
+            provider: ProviderKind::Ollama,
+            api_url: None,
             budget_limit: Some(800),
             stale_days: 90,
         }
@@ -33,13 +39,19 @@ impl Default for AppSettings {
 
 impl AppSettings {
     fn normalized(mut self) -> Result<Self, PeracError> {
-        if self.workspace_path.as_os_str().is_empty() {
+        if self.workspace_path.as_os_str().is_empty()
+            || self.workspace_path.to_string_lossy().trim().is_empty()
+        {
             return Err(PeracError::Validation(
                 "workspace path cannot be empty".to_string(),
             ));
         }
         let provider = OllamaProvider::new(Some(self.ollama_url));
         self.ollama_url = provider.base_url().to_string();
+        self.api_url = self
+            .api_url
+            .map(|url| url.trim().to_string())
+            .filter(|url| !url.is_empty());
         Ok(self)
     }
 }

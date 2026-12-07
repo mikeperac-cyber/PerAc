@@ -1,5 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use perac_core::Workspace;
@@ -10,7 +11,7 @@ use perac_core::sync::{self, SyncOptions};
 use perac_desktop::state::{AppSettings, AppState};
 use perac_desktop::watcher::{
     HEALTH_UPDATED_EVENT, HealthLevel, HealthSnapshot, NotificationGate, compute_health_snapshot,
-    evaluate_notification_step,
+    evaluate_notification_step, is_relevant_path,
 };
 
 #[test]
@@ -249,4 +250,52 @@ fn evaluate_notification_step_suppresses_slow_refresh_and_mid_refresh_mutations(
         should_notify_clean,
         "notification should fire once quiet window has elapsed before and after refresh"
     );
+}
+
+#[test]
+fn is_relevant_path_ignores_ancestor_target_dir_and_filters_perac_evolution() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws_root = dir.path().join("target").join("node_modules").join("ws");
+    fs::create_dir_all(&ws_root).unwrap();
+    let roots = BTreeSet::from([ws_root.clone()]);
+
+    // Workspace files inside ancestor `target/` or `node_modules/` remain relevant.
+    assert!(is_relevant_path(
+        &ws_root.join("skills/code-review/SKILL.md"),
+        &roots
+    ));
+    assert!(is_relevant_path(&ws_root.join("INDEX.md"), &roots));
+    assert!(is_relevant_path(&ws_root.join(".git/config"), &roots));
+
+    // Ignored components inside the workspace itself are filtered out.
+    assert!(!is_relevant_path(
+        &ws_root.join("target/debug/perac"),
+        &roots
+    ));
+    assert!(!is_relevant_path(
+        &ws_root.join("mcp/srv/node_modules/pkg/index.js"),
+        &roots
+    ));
+    assert!(!is_relevant_path(
+        &ws_root.join(".superpowers/brainstorm/index.html"),
+        &roots
+    ));
+    assert!(!is_relevant_path(
+        &ws_root.join(".perac-evolution/evo-20261207-0001.json"),
+        &roots
+    ));
+    assert!(!is_relevant_path(
+        &ws_root.join(".git/objects/aa/bb"),
+        &roots
+    ));
+    assert!(!is_relevant_path(&ws_root.join(".git"), &roots));
+
+    // Verbatim Windows UNC prefix on a watched root still strips cleanly.
+    let verbatim_skill = PathBuf::from(format!(
+        r"\\?\{}",
+        ws_root.join("skills/code-review/SKILL.md").display()
+    ));
+    if cfg!(windows) {
+        assert!(is_relevant_path(&verbatim_skill, &roots));
+    }
 }
