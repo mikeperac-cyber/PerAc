@@ -1,0 +1,27 @@
+{
+  "name": "build",
+  "version": "1.0.0",
+  "description": "Full software delivery bundle: framing, diverging, contracting, planning, profiling, simplifying, debugging, reviewing, triaging, and releasing.",
+  "harnesses": [
+    "claude",
+    "codex",
+    "cursor",
+    "gemini"
+  ],
+  "skills": [
+    "skills/problem-frame",
+    "skills/idea-diverge",
+    "skills/experiment-branch",
+    "skills/design-contract",
+    "skills/ui-design",
+    "skills/implementation-plan",
+    "skills/perf-profile",
+    "skills/simplify",
+    "skills/debug-reproduce",
+    "skills/code-review",
+    "skills/review-triage",
+    "skills/release-notes"
+  ],
+  "agents": [],
+  "mcp": []
+}

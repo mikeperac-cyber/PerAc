@@ -1,0 +1,20 @@
+{
+  "name": "self-evolution",
+  "version": "1.0.0",
+  "description": "Self-guiding and self-evolving PerAc toolkit: asset discovery, skill crafting, pre-commit asset auditing, and workspace evolution coaching.",
+  "harnesses": [
+    "claude",
+    "codex",
+    "cursor",
+    "gemini"
+  ],
+  "skills": [
+    "skills/librarian",
+    "skills/skill-craft"
+  ],
+  "agents": [
+    "agents/asset-auditor.md",
+    "agents/evolution-coach.md"
+  ],
+  "mcp": []
+}

@@ -906,7 +906,29 @@ fn cli_guide_and_evolve_lifecycle_and_provider_flags() {
     );
 
     // 2. `evolve propose --json`, default `evolve --json`, dry-run `apply`, `--apply`, `history`, `rollback --apply`
-    let propose_out = run_perac(&["--workspace", ws_str, "evolve", "propose", "--json"]);
+    let default_propose = run_perac(&["--workspace", ws_str, "evolve", "propose", "--json"]);
+    assert_eq!(
+        default_propose.status.code(),
+        Some(0),
+        "{}",
+        stderr_str(&default_propose)
+    );
+    let default_evolve = run_perac(&["--workspace", ws_str, "evolve", "--json"]);
+    assert_eq!(default_evolve.status.code(), Some(0));
+    assert_eq!(
+        parse_stdout_json(&default_evolve),
+        parse_stdout_json(&default_propose)
+    );
+
+    let propose_out = run_perac(&[
+        "--workspace",
+        ws_str,
+        "evolve",
+        "propose",
+        "--max",
+        "30",
+        "--json",
+    ]);
     assert_eq!(
         propose_out.status.code(),
         Some(0),
@@ -923,17 +945,14 @@ fn cli_guide_and_evolve_lifecycle_and_provider_flags() {
         "expected eval-skill-evolve-target in {proposals:?}"
     );
 
-    // Default `evolve` without subcommand runs `propose`
-    let default_evolve = run_perac(&["--workspace", ws_str, "evolve", "--json"]);
-    assert_eq!(default_evolve.status.code(), Some(0));
-    assert_eq!(parse_stdout_json(&default_evolve), plan);
-
     // Dry-run `evolve apply` leaves disk unchanged
     let dry_apply = run_perac(&[
         "--workspace",
         ws_str,
         "evolve",
         "apply",
+        "--max",
+        "30",
         "--id",
         "eval-skill-evolve-target",
         "--json",
@@ -956,6 +975,8 @@ fn cli_guide_and_evolve_lifecycle_and_provider_flags() {
         ws_str,
         "evolve",
         "apply",
+        "--max",
+        "30",
         "--id",
         "eval-skill-evolve-target",
         "--apply",
@@ -1087,8 +1108,33 @@ fn cli_guide_and_evolve_lifecycle_and_provider_flags() {
     let addr = listener.local_addr().expect("local addr");
     let handle = thread::spawn(move || {
         if let Ok((mut stream, _)) = listener.accept() {
-            let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf);
+            let mut req_buf = Vec::new();
+            let mut chunk = [0u8; 1024];
+            let mut header_end = None;
+            while let Ok(n) = stream.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                req_buf.extend_from_slice(&chunk[..n]);
+                if header_end.is_none()
+                    && let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    header_end = Some(pos + 4);
+                }
+                if let Some(end) = header_end {
+                    let headers = String::from_utf8_lossy(&req_buf[..end]).to_ascii_lowercase();
+                    let content_len = headers
+                        .lines()
+                        .find_map(|line| {
+                            line.strip_prefix("content-length:")
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if req_buf.len() >= end + content_len {
+                        break;
+                    }
+                }
+            }
             let body = r#"{"choices":[{"message":{"content":"1: skills/code-review"}}]}"#;
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

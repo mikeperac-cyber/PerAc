@@ -137,8 +137,12 @@ fn starter_budget_and_deprecated_exclusion() {
     let ws = Workspace::open(starter_root).expect("open templates/starter");
 
     let items = measure(&ws);
-    assert_eq!(items.len(), 14);
+    assert_eq!(items.len(), 22);
     assert!(items.iter().all(|item| item.tokens > 0));
+    assert!(
+        collisions(&carried(&items), 0.5).is_empty(),
+        "starter workspace must have zero description collisions >= 0.5"
+    );
     // Sorted by tokens descending, then path ascending.
     for pair in items.windows(2) {
         assert!(
@@ -148,6 +152,7 @@ fn starter_budget_and_deprecated_exclusion() {
     }
 
     let profiles = by_profile(&ws, &items);
+    assert_eq!(profiles.len(), 5);
     let build = profiles
         .iter()
         .find(|p| p.profile == "build")

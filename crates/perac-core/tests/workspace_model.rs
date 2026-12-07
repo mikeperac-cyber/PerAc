@@ -234,16 +234,36 @@ fn starter_template_loads_all_skills_and_agent() {
         .iter()
         .filter(|a| a.asset_type == AssetType::Agent)
         .collect();
-    assert_eq!(skills.len(), 13);
-    assert_eq!(agents.len(), 1);
-    assert_eq!(agents[0].name, "asset-auditor");
+    let plugins: Vec<_> = assets
+        .iter()
+        .filter(|a| a.asset_type == AssetType::Plugin)
+        .collect();
+    assert_eq!(skills.len(), 19);
+    assert_eq!(agents.len(), 3);
+    assert_eq!(
+        agents.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
+        vec!["asset-auditor", "evolution-coach", "security-reviewer"]
+    );
+    assert_eq!(plugins.len(), 4);
+    assert_eq!(
+        plugins.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        vec![
+            "architecture-ops",
+            "build",
+            "quality-guard",
+            "self-evolution"
+        ]
+    );
     assert!(assets.iter().all(|a| !a.name.starts_with('_')));
 
     let table = IndexTable::load(&ws).expect("load starter INDEX.md");
     assert!(!table.has_path("mcp/perac"));
     assert!(!table.has_path("mcp/_template"));
     assert!(!table.has_path("plugins/_template"));
-    assert!(!table.has_path("plugins/build"));
+    assert!(table.has_path("plugins/build"));
+    assert!(table.has_path("plugins/quality-guard"));
+    assert!(table.has_path("plugins/architecture-ops"));
+    assert!(table.has_path("plugins/self-evolution"));
     for asset in &assets {
         assert!(
             table.has_path(&asset.path),
@@ -252,7 +272,18 @@ fn starter_template_loads_all_skills_and_agent() {
         );
     }
 
-    for profile_name in Profile::available(&ws) {
+    let profiles = Profile::available(&ws);
+    assert_eq!(
+        profiles,
+        vec![
+            "all".to_string(),
+            "build".to_string(),
+            "core-minimal".to_string(),
+            "security".to_string(),
+            "web".to_string(),
+        ]
+    );
+    for profile_name in profiles {
         let profile = Profile::load(&ws, &profile_name).unwrap();
         assert!(
             profile.unknown_entries(&ws).is_empty(),
@@ -473,8 +504,9 @@ fn starter_init_workspace_creates_empty_or_starter_without_clobbering() {
             .unwrap()
             .contains("custom reviewing")
     );
-    assert_eq!(Catalog::names(&ws_starter, AssetType::Skill).len(), 13);
-    assert_eq!(Catalog::names(&ws_starter, AssetType::Agent).len(), 1);
+    assert_eq!(Catalog::names(&ws_starter, AssetType::Skill).len(), 19);
+    assert_eq!(Catalog::names(&ws_starter, AssetType::Agent).len(), 3);
+    assert_eq!(Catalog::names(&ws_starter, AssetType::Plugin).len(), 4);
 }
 
 #[test]

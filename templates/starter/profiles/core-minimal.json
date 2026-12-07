@@ -1,0 +1,12 @@
+{
+  "description": "Ultra-lean everyday baseline: asset discovery, root-cause debugging, diff review, simplification, and skill maintenance.",
+  "skills": [
+    "librarian",
+    "debug-reproduce",
+    "code-review",
+    "simplify",
+    "skill-craft"
+  ],
+  "agents": [],
+  "mcp": []
+}

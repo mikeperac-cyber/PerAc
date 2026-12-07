@@ -1,0 +1,13 @@
+{
+  "description": "Security & reliability review: audit vulnerabilities, review diffs, lock test invariants, and guard schema migrations.",
+  "skills": [
+    "security-audit",
+    "code-review",
+    "test-architect",
+    "migration-safe"
+  ],
+  "agents": [
+    "security-reviewer"
+  ],
+  "mcp": []
+}

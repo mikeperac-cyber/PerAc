@@ -136,12 +136,16 @@ fn route_runs_offline_and_via_provider_and_computes_confusion_pairs() {
         "unexpected route problems: {:?}",
         suite.problems
     );
-    assert_eq!(suite.cases.len(), 26);
+    assert_eq!(suite.cases.len(), 66);
 
     let lexical = route::run_lexical(&ws, &suite);
-    assert_eq!(lexical.total, 26);
-    assert_eq!(lexical.results.len(), 26);
-    assert!(lexical.accuracy > 0.0, "expected positive lexical accuracy");
+    assert_eq!(lexical.total, 66);
+    assert_eq!(lexical.results.len(), 66);
+    assert!(
+        lexical.accuracy >= 0.85,
+        "expected lexical accuracy >= 0.85, got {}",
+        lexical.accuracy
+    );
 
     let mut scripted_answers: Vec<String> = suite
         .cases
@@ -161,9 +165,9 @@ fn route_runs_offline_and_via_provider_and_computes_confusion_pairs() {
 
     let model_report = route::run_model(&ws, &suite, &provider, "qwen2.5:7b", 60)
         .expect("run_model should succeed");
-    assert_eq!(model_report.total, 26);
-    assert_eq!(model_report.right, 25);
-    assert!((model_report.accuracy - (25.0 / 26.0)).abs() < 1e-12);
+    assert_eq!(model_report.total, 66);
+    assert_eq!(model_report.right, 65);
+    assert!((model_report.accuracy - (65.0 / 66.0)).abs() < 1e-12);
     assert!(!model_report.results[0].ok);
     assert_eq!(
         model_report.results[0].chosen.as_deref(),
