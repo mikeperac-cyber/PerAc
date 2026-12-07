@@ -33,6 +33,8 @@ const createContext = () => ({
   warnings: [],
   // Closing notes: state a gap once, not per asset and not a warning on every run.
   notes: [],
+  // The same finding with the rule that produced it, for the report's ranking.
+  details: [],
   requireIndexed(assetPath) {
     if (!listed.has(assetPath)) ctx.problems.push(`${assetPath}: missing from INDEX.md`);
   },
@@ -337,21 +339,13 @@ function statuses() {
 function evalCoverage() {
   // An asset needs a way to prove it helps: a result, a task, or a written waiver.
   // The fifteen without a task were invisible: nothing failed, so nothing was decided.
-  const recorded = evidence.assetPaths();
-  const tasked = evidence.taskedAssets();
-  for (const type of ["skill", "agent"]) {
-    for (const name of names(type)) {
-      const assetPath = pathOf(type, name);
-      // Tasks and results name an asset as `skills/<name>` or `agents/<name>` — no `.md`,
-      // which only the INDEX path of an agent carries.
-      const evalKey = `${type === "skill" ? "skills" : "agents"}/${name}`;
-      if (recorded.has(evalKey) || tasked.has(evalKey)) continue;
-      const entry = type === "skill" ? path.join(root, "skills", name, "SKILL.md") : path.join(root, "agents", `${name}.md`);
-      if (String(frontmatter(entry)?.evals ?? "").trim().toLowerCase() === "none") continue;
-      ctx.problems.push(
-        `${assetPath}: no eval task, result or waiver — add evals/tasks/<name>.md, or "evals: none" in the frontmatter`,
-      );
-    }
+  // evidence.coverage() is the same classification the report draws, so a waiver the
+  // page counts is a waiver that silences this rule.
+  for (const item of evidence.coverage()) {
+    if (item.state !== "none") continue;
+    ctx.problems.push(
+      `${item.path}: no eval task, result or waiver — add evals/tasks/<name>.md, or "evals: none" in the frontmatter`,
+    );
   }
 }
 
@@ -376,21 +370,61 @@ const rules = [
   ["env files", envFiles],
 ];
 
-/**
- * Every rule's finding as one value: { assets, problems, warnings, notes }.
- *
- * `problems`, `warnings` and `notes` are finished message strings, the same ones
- * `bin/perac check` prints and `--json` serializes.
- */
-export function findings() {
+// Rules push plain strings; the detail list pairs each one with its rule so the report
+// can group "skills has three findings" without changing the strings `check` prints.
+const SEVERITIES = [
+  ["problems", "problem"],
+  ["warnings", "warning"],
+  ["notes", "note"],
+];
+
+function collect() {
   ctx = createContext();
-  if (!fs.existsSync(indexFile)) ctx.problems.push("INDEX.md is missing");
+  if (!fs.existsSync(indexFile)) {
+    ctx.problems.push("INDEX.md is missing");
+    ctx.details.push({ rule: "index", severity: "problem", message: "INDEX.md is missing" });
+  }
   for (const [name, run] of rules) {
+    const before = { problems: ctx.problems.length, warnings: ctx.warnings.length, notes: ctx.notes.length };
     try {
       run();
     } catch (error) {
       ctx.problems.push(`${name}: rule crashed (${error.message})`);
     }
+    for (const [key, severity] of SEVERITIES) {
+      for (let index = before[key]; index < ctx[key].length; index += 1) {
+        ctx.details.push({ rule: name, severity, message: ctx[key][index] });
+      }
+    }
   }
-  return { assets: assetCount, problems: ctx.problems, warnings: ctx.warnings, notes: ctx.notes };
+  return ctx;
+}
+
+/**
+ * Every rule's finding as one value: { assets, problems, warnings, notes, details }.
+ *
+ * `problems`, `warnings` and `notes` are finished message strings, the same ones
+ * `bin/perac check` prints and `--json` serializes. `details` carries the same findings
+ * as { rule, severity, message }, which is what the report ranks and groups.
+ */
+export function review() {
+  const found = collect();
+  return {
+    assets: assetCount,
+    problems: found.problems,
+    warnings: found.warnings,
+    notes: found.notes,
+    details: found.details,
+  };
+}
+
+/** The checker's verdict, unchanged: what `check.mjs` prints. */
+export function findings() {
+  const { assets, problems, warnings, notes } = review();
+  return { assets, problems, warnings, notes };
+}
+
+/** The findings with the rule behind each one. */
+export function details() {
+  return review().details;
 }
