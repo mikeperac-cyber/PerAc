@@ -340,6 +340,19 @@ impl IndexTable {
         Ok(true)
     }
 
+    /// Updates a row's description in memory; returns `true` if modified, `false` if missing or unchanged.
+    pub fn set_description(&mut self, asset_path: &str, description: &str) -> bool {
+        let Some(row) = self.rows.iter_mut().find(|row| row.path == asset_path) else {
+            return false;
+        };
+        let clean: String = description.split_whitespace().collect::<Vec<_>>().join(" ");
+        if row.description == clean {
+            return false;
+        }
+        row.description = clean;
+        true
+    }
+
     /// Appends a row if its path is not already catalogued. Returns `true` if appended.
     pub fn append_row(&mut self, row: IndexRow) -> bool {
         if self.has_path(&row.path) {

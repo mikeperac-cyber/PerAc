@@ -235,7 +235,7 @@ pub fn scan(ws: &Workspace, opts: &UsageOptions) -> UsageScan {
     let now_ms = opts.now_ms.unwrap_or_else(|| Utc::now().timestamp_millis());
     let cutoff_ms = (opts.days > 0).then(|| days_cutoff_ms(now_ms, opts.days));
 
-    let (scan_roots, unsupported_sources) = resolve_roots(opts);
+    let (scan_roots, unsupported_sources) = resolve_transcript_roots(opts.source, &opts.roots);
     let known_skills: HashSet<String> = Catalog::names(ws, AssetType::Skill).into_iter().collect();
     let known_agents: HashSet<String> = Catalog::names(ws, AssetType::Agent).into_iter().collect();
 
@@ -351,13 +351,16 @@ pub(crate) fn days_cutoff_ms(now_ms: i64, days: u64) -> i64 {
     now_ms.saturating_sub(delta)
 }
 
-fn resolve_roots(opts: &UsageOptions) -> (Vec<PathBuf>, Vec<String>) {
+pub(crate) fn resolve_transcript_roots(
+    source: UsageSource,
+    custom_roots: &BTreeMap<HarnessKind, PathBuf>,
+) -> (Vec<PathBuf>, Vec<String>) {
     let home = dirs::home_dir();
     let mut roots = Vec::new();
     let mut unsupported = Vec::new();
 
-    for &kind in opts.source.selected_harnesses() {
-        if let Some(custom_root) = opts.roots.get(&kind) {
+    for &kind in source.selected_harnesses() {
+        if let Some(custom_root) = custom_roots.get(&kind) {
             roots.push(custom_root.clone());
             continue;
         }
@@ -381,7 +384,7 @@ fn resolve_roots(opts: &UsageOptions) -> (Vec<PathBuf>, Vec<String>) {
     (roots, unsupported)
 }
 
-fn system_time_ms(t: SystemTime) -> Option<i64> {
+pub(crate) fn system_time_ms(t: SystemTime) -> Option<i64> {
     match t.duration_since(UNIX_EPOCH) {
         Ok(d) => i64::try_from(d.as_millis()).ok(),
         Err(e) => i64::try_from(e.duration().as_millis()).ok().map(|v| -v),
@@ -402,7 +405,7 @@ fn has_candidate_needle(line: &[u8]) -> bool {
         || contains_subslice(line, b"Skill(")
 }
 
-fn extract_timestamp_ms(val: &Value) -> i64 {
+pub(crate) fn extract_timestamp_ms(val: &Value) -> i64 {
     for key in ["timestamp", "created_at"] {
         if let Some(raw) = val.get(key).and_then(Value::as_str)
             && let Ok(dt) = DateTime::parse_from_rfc3339(raw.trim())

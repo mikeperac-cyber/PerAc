@@ -386,7 +386,7 @@ fn render_eval_task_markdown(name: &str, asset_ref: &str, desc: &str) -> String 
     )
 }
 
-fn derive_route_trigger(name: &str, desc: &str) -> String {
+pub(crate) fn derive_route_trigger(name: &str, desc: &str) -> String {
     let lower_prefix: String = desc.chars().take(8).collect();
     let remainder = desc.get(lower_prefix.len()..).unwrap_or("");
     let is_use_when_boundary = remainder.is_empty()

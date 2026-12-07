@@ -5,6 +5,7 @@ pub mod catalog;
 pub mod checks;
 pub mod doctor;
 pub mod evals;
+pub mod evolve;
 pub mod guide;
 pub mod harness;
 pub mod index;
@@ -29,6 +30,11 @@ pub use doctor::{DoctorOptions, DoctorReport, HarnessHealth, RepairItem};
 pub use evals::{
     CriterionGrade, EvalResultSummary, EvalRunOptions, EvalRunResult, EvalTask, EvalTaskSet,
     EvalVerdict, JudgeVerdict,
+};
+pub use evolve::{
+    EvolutionApplyReport, EvolutionPlan, EvolutionProposal, EvolutionRecord, FileSnapshot,
+    GapMineOptions, GapReport, ProposalKind, ProposalMetrics, ProposeOptions, RollbackReport,
+    SkillGap,
 };
 pub use guide::{
     ActionPriority, AssetRecommendation, GuideOptions, GuideReport, GuidedAction, GuidedActionKind,

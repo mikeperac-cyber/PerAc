@@ -56,11 +56,11 @@ pub struct RouteReport {
     pub confusions: Vec<ConfusionPair>,
 }
 
-struct ActiveCandidate {
-    path: String,
-    description: String,
-    name_tokens: BTreeSet<String>,
-    desc_tokens: BTreeSet<String>,
+pub(crate) struct ActiveCandidate {
+    pub(crate) path: String,
+    pub(crate) description: String,
+    pub(crate) name_tokens: BTreeSet<String>,
+    pub(crate) desc_tokens: BTreeSet<String>,
 }
 
 /// Loads and validates all routing cases from `evals/routes/*.md`.
@@ -154,12 +154,19 @@ pub fn load_cases(ws: &Workspace) -> RouteSuite {
 /// Runs the offline lexical router against active (non-deprecated) skills and agents.
 pub fn run_lexical(ws: &Workspace, suite: &RouteSuite) -> RouteReport {
     let candidates = active_route_candidates(ws);
-    let chosen: Vec<Option<String>> = suite
-        .cases
+    score_lexical_candidates("lexical".to_string(), &candidates, &suite.cases)
+}
+
+pub(crate) fn score_lexical_candidates(
+    router: String,
+    candidates: &[ActiveCandidate],
+    cases: &[RouteCase],
+) -> RouteReport {
+    let chosen: Vec<Option<String>> = cases
         .iter()
-        .map(|case| lexical_pick(&case.prompt, &candidates))
+        .map(|case| lexical_pick(&case.prompt, candidates))
         .collect();
-    score_report("lexical".to_string(), &suite.cases, chosen)
+    score_report(router, cases, chosen)
 }
 
 /// Routes every case in `suite` in a single structured call to `provider`.
@@ -219,7 +226,7 @@ fn parse_route_target(target: &str) -> Option<(AssetType, &str)> {
     }
 }
 
-fn active_route_candidates(ws: &Workspace) -> Vec<ActiveCandidate> {
+pub(crate) fn active_route_candidates(ws: &Workspace) -> Vec<ActiveCandidate> {
     let table = IndexTable::load(ws).ok();
     let mut candidates = Vec::new();
 
@@ -250,7 +257,7 @@ fn active_route_candidates(ws: &Workspace) -> Vec<ActiveCandidate> {
     candidates
 }
 
-fn lexical_pick(prompt: &str, candidates: &[ActiveCandidate]) -> Option<String> {
+pub(crate) fn lexical_pick(prompt: &str, candidates: &[ActiveCandidate]) -> Option<String> {
     let prompt_tokens = text::token_set(prompt);
     if prompt_tokens.is_empty() {
         return None;
