@@ -8,8 +8,10 @@ pub mod harness;
 pub mod index;
 pub mod link_state;
 pub mod profiles;
+pub mod prune;
 pub mod sync;
 pub mod text;
+pub mod usage;
 pub mod workspace;
 
 pub use budget::{BudgetItem, Collision, ProfileBudget};
@@ -22,7 +24,9 @@ pub use harness::{
 pub use index::{IndexRow, IndexTable, Status};
 pub use link_state::LinkStatus;
 pub use profiles::Profile;
+pub use prune::{PruneCard, PruneVerdict};
 pub use sync::{SyncAction, SyncOptions, SyncReport};
+pub use usage::{UsageOptions, UsageRow, UsageScan, UsageSource};
 pub use workspace::{HARNESS_NAMES, Workspace, parse_frontmatter};
 
 /// Errors returned by `perac-core` operations.
