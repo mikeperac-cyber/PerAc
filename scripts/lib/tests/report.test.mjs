@@ -70,6 +70,130 @@ test("the page offers search and carries filter data on every row", () => {
   assert.match(html, /<input[^>]+id="filter-search"/);
   assert.match(html, /<select[^>]+id="filter-type"/);
   assert.match(html, /<select[^>]+id="filter-status"/);
-  assert.match(html, /<tr class="asset" data-type="skill" data-status="active">/);
+  assert.match(html, /<tr class="asset"[^>]+data-type="skill" data-status="active">/);
   assert.match(html, /id="filter-script"/);
+});
+
+test("findings are ranked: problems first, grouped under the rule that fired", () => {
+  const html = render(
+    data({
+      findings: {
+        problems: ["skills/a: missing SKILL.md", "skills/a: missing frontmatter"],
+        warnings: ["skills/a: description is 1200 chars"],
+        notes: [],
+        details: [
+          { rule: "skills", severity: "warning", message: "skills/a: description is 1200 chars" },
+          { rule: "skills", severity: "problem", message: "skills/a: missing SKILL.md" },
+          { rule: "skills", severity: "problem", message: "skills/a: missing frontmatter" },
+        ],
+      },
+    }),
+  );
+  const problem = html.indexOf("missing SKILL.md");
+  const warning = html.indexOf("description is 1200 chars");
+  assert.ok(problem !== -1 && warning !== -1);
+  assert.ok(problem < warning, "a problem outranks a warning");
+  assert.match(html, /class="rule">skills ×2</);
+  // The finding names skills/a, so it links at that row in the catalogue.
+  assert.match(html, /href="#asset-skill-a"/);
+});
+
+test("the catalogue row is the anchor a finding links to", () => {
+  assert.match(render(data()), /<tr class="asset" id="asset-skill-a"/);
+});
+
+test("coverage counts results, tasks, waivers and the unaccounted", () => {
+  const html = render(
+    data({
+      coverage: [
+        { type: "skill", name: "a", path: "skills/a", state: "result" },
+        { type: "skill", name: "b", path: "skills/b", state: "waiver" },
+        { type: "agent", name: "c", path: "agents/c.md", state: "none" },
+      ],
+    }),
+  );
+  assert.match(html, /1 with a recorded result, 0 with a task, 1 waived with "evals: none", 1 unaccounted/);
+});
+
+test("the context budget names its cost and the pairs a harness cannot tell apart", () => {
+  const html = render(
+    data({
+      budget: {
+        tokens: 120,
+        assets: 3,
+        top: [{ path: "skills/a", tokens: 80 }],
+        collisions: [{ a: "skills/a", b: "skills/b", similarity: 0.75 }],
+      },
+    }),
+  );
+  assert.match(html, /about 120 tokens/);
+  assert.match(html, /skills\/a/);
+  assert.match(html, /0\.75/);
+});
+
+test("dead weight and harness links appear only when the snapshot carries them", () => {
+  const plain = render(data());
+  assert.doesNotMatch(plain, /Dead weight/);
+  assert.doesNotMatch(plain, /Harness links/);
+  const html = render(
+    data({
+      stale: { days: 90, rows: [{ path: "skills/b", count: 0, last: null }] },
+      links: [
+        {
+          target: "claude",
+          base: "/tmp/claude",
+          present: true,
+          linked: 2,
+          missing: 1,
+          dangling: 0,
+          foreign: 0,
+          copy: 0,
+          orphan: 0,
+          drifted: 0,
+          skipped: 0,
+          expected: 3,
+        },
+      ],
+    }),
+  );
+  assert.match(html, /Dead weight/);
+  assert.match(html, /never/);
+  assert.match(html, /Harness links/);
+  assert.match(html, /1 missing/);
+});
+
+test("a baseline diff is drawn as deltas and the names that moved", () => {
+  const html = render(
+    data({
+      since: {
+        assets: 1,
+        problems: -2,
+        warnings: 0,
+        notes: 0,
+        evals: 1,
+        evalTasks: 1,
+        unaccounted: -1,
+        newAssets: ["skills/c"],
+        removedAssets: [],
+        newFindings: ["skills/c: new finding"],
+        resolvedFindings: [],
+      },
+    }),
+  );
+  assert.match(html, /Since the baseline/);
+  assert.match(html, /\+1<\/span> assets/);
+  assert.match(html, /-2<\/span> problems/);
+  assert.match(html, /skills\/c/);
+  assert.match(html, /New findings \(1\)/);
+});
+
+test("the page is announced to assistive tech and prints as a document", () => {
+  const html = render(data());
+  assert.match(html, /aria-sort="none"/);
+  assert.match(html, /role="status" aria-live="polite"/);
+  assert.match(html, /@media print/);
+});
+
+test("two renders of one snapshot are byte-identical", () => {
+  assert.equal(render(data()), render(data()));
 });

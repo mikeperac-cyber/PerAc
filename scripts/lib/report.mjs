@@ -3,9 +3,9 @@
 // Nothing here reads a file: `snapshot()` gathers, `render()` draws, so the page can be
 // written by `report` and served by `serve` from the same function with no drift.
 //
-// The server renders every row; the inline script only toggles `hidden` on those rows and
-// updates a count. It never builds markup and never fetches, so the page works from disk
-// with JavaScript off, just without the filters.
+// The server renders every row; the inline script only toggles `hidden` on those rows,
+// updates a count and points `aria-sort` at the chosen column. It never builds markup and
+// never fetches, so the page works from disk with JavaScript off.
 
 export function escapeHtml(value) {
   return String(value)
@@ -57,8 +57,10 @@ h1, h2, h3 { margin: 0; letter-spacing: -0.01em; }
 .stat .label { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; }
 .stat.is-problem .value { color: var(--problem); }
 .panels { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr); gap: 20px; align-items: start; }
+.panels > section.card:only-child { grid-column: 1 / -1; }
 section.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 22px 24px; box-shadow: var(--shadow); }
 section.card + section.card { margin-top: 20px; }
+.panels > section.card + section.card { margin-top: 0; }
 .card h2 { display: flex; align-items: baseline; gap: 10px; font-size: 15px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
 .summary { margin: 4px 0 16px; color: var(--muted); font-size: 13px; }
 .findings { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
@@ -66,6 +68,8 @@ section.card + section.card { margin-top: 20px; }
 .findings li.problem { border-left-color: var(--problem); }
 .findings li.warning { border-left-color: var(--warning); }
 .findings li.note { border-left-color: var(--note); }
+.rule { display: inline-block; margin-right: 8px; padding: 1px 7px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); font-size: 11px; letter-spacing: 0.04em; white-space: nowrap; }
+.jump { margin-left: 8px; text-decoration: none; font-weight: 650; }
 .empty { margin: 0; padding: 14px 16px; border: 1px dashed var(--border); border-radius: 10px; color: var(--muted); font-size: 14px; }
 .empty.ok { border-color: rgba(111, 208, 140, 0.35); color: var(--ok); }
 .chain { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
@@ -76,6 +80,17 @@ section.card + section.card { margin-top: 20px; }
 .chain li.is-end .marker { border-color: rgba(111, 208, 140, 0.5); color: var(--ok); }
 .broken { margin: 14px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; }
 .broken li { color: var(--problem); font-size: 13px; overflow-wrap: anywhere; }
+.resolved { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.resolved li { color: var(--ok); font-size: 13px; overflow-wrap: anywhere; }
+.since-list { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 4px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); font-size: 13px; }
+.since-list .delta { display: inline-block; min-width: 2.4em; font-weight: 650; font-variant-numeric: tabular-nums; }
+.since-list .is-up { color: var(--warning); }
+.since-list .is-down { color: var(--ok); }
+.budget, .stale, .links { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 13px; }
+.budget li, .stale li, .links li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.budget .path, .stale .path, .links .path { font-family: "ui-monospace", "SFMono-Regular", "Consolas", monospace; font-size: 12px; overflow-wrap: anywhere; }
+.budget .cost { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pairs { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 12px; color: var(--warning); overflow-wrap: anywhere; }
 .evals { width: 100%; border-collapse: collapse; font-size: 13px; }
 .evals th, .evals td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
 .evals th { color: var(--muted); font-weight: 600; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; }
@@ -100,6 +115,7 @@ table.catalogue { width: 100%; border-collapse: collapse; font-size: 13px; }
 .catalogue th { text-align: left; padding: 10px 14px; background: var(--surface-2); color: var(--muted); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; font-weight: 600; white-space: nowrap; }
 .catalogue td { padding: 11px 14px; border-top: 1px solid var(--border); vertical-align: top; }
 .catalogue tbody tr:hover { background: rgba(255, 255, 255, 0.02); }
+.catalogue tbody tr:target { background: rgba(240, 180, 41, 0.12); }
 .catalogue .path { font-family: "ui-monospace", "SFMono-Regular", "Consolas", monospace; font-size: 12px; }
 .catalogue .desc { color: var(--muted); min-width: 260px; }
 .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2); color: var(--muted); font-size: 11px; letter-spacing: 0.04em; white-space: nowrap; }
@@ -114,6 +130,24 @@ table.catalogue { width: 100%; border-collapse: collapse; font-size: 13px; }
 @media (max-width: 720px) {
   body { padding: 28px 16px 60px; }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media print {
+  :root {
+    color-scheme: light;
+    --bg: #ffffff;
+    --surface: #ffffff;
+    --surface-2: #f5f5f5;
+    --text: #111111;
+    --muted: #555555;
+    --border: #cccccc;
+    --accent: #5a3d00;
+    --shadow: none;
+  }
+  body { max-width: none; padding: 0; }
+  .toolbar, .footnote, .jump { display: none; }
+  section.card, .stat { box-shadow: none; }
+  section.card { break-inside: avoid; }
+  .catalogue tbody tr { break-inside: avoid; }
 }
 
 /* Editorial: a light page. One headline, findings as a numbered ledger, pipeline as
@@ -142,6 +176,7 @@ html.layout-editorial .stat + .stat { border-left: 1px solid var(--border); padd
 html.layout-editorial .stat .value { font-size: 26px; font-weight: 400; }
 html.layout-editorial section.card { background: none; border: 0; border-radius: 0; box-shadow: none; padding: 0; }
 html.layout-editorial section.card + section.card { margin-top: 40px; }
+html.layout-editorial .panels > section.card + section.card { margin-top: 0; }
 html.layout-editorial .panels { grid-template-columns: minmax(0, 1fr); }
 html.layout-editorial .card h2 { font-family: "ui-sans-serif", "Segoe UI", system-ui, sans-serif; font-size: 12px; }
 html.layout-editorial .findings { counter-reset: finding; gap: 0; }
@@ -171,6 +206,10 @@ const FILTER_SCRIPT = `
   if (!search || !type || !status || !count || !body) return;
   var rows = Array.prototype.slice.call(body.querySelectorAll('tr.asset'));
   var total = rows.length;
+  var headers = {
+    name: document.getElementById('th-name'),
+    type: document.getElementById('th-type')
+  };
 
   function apply() {
     var query = search.value.trim().toLowerCase();
@@ -194,42 +233,108 @@ const FILTER_SCRIPT = `
   }
 
   function order() {
-    var byType = sort && sort.value === 'type';
+    var mode = sort ? sort.value : 'name';
     rows.sort(function (a, b) {
-      var left = (byType ? (a.getAttribute('data-type') || '') + ' ' : '') + keyOf(a);
-      var right = (byType ? (b.getAttribute('data-type') || '') + ' ' : '') + keyOf(b);
+      var left = (mode === 'type' ? (a.getAttribute('data-type') || '') + ' ' : '') + keyOf(a);
+      var right = (mode === 'type' ? (b.getAttribute('data-type') || '') + ' ' : '') + keyOf(b);
       return left.localeCompare(right);
     });
     for (var i = 0; i < rows.length; i++) body.appendChild(rows[i]);
+    for (var key in headers) {
+      if (headers[key]) headers[key].setAttribute('aria-sort', key === mode ? 'ascending' : 'none');
+    }
   }
+
+  var params = new URLSearchParams(location.search);
+  var initial = params.get('q');
+  if (initial) search.value = initial;
+  var initialType = params.get('type');
+  if (initialType && type.querySelector('option[value="' + initialType.replace(/"/g, '\\\\"') + '"]')) type.value = initialType;
+  var initialStatus = params.get('status');
+  if (initialStatus && status.querySelector('option[value="' + initialStatus.replace(/"/g, '\\\\"') + '"]')) status.value = initialStatus;
 
   search.addEventListener('input', apply);
   type.addEventListener('change', apply);
   status.addEventListener('change', apply);
   if (sort) sort.addEventListener('change', function () { order(); apply(); });
-  var initial = new URLSearchParams(location.search).get('q');
-  if (initial) search.value = initial;
+
+  // "/" focuses the search from anywhere on the page, the way search boxes usually work.
+  document.addEventListener('keydown', function (event) {
+    if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return;
+    var tag = (event.target && event.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    event.preventDefault();
+    search.focus();
+  });
+
   order();
   apply();
 })();
 `;
 
-const findingsSection = (findings) => {
-  const { problems, warnings, notes } = findings;
-  const all = [
-    ...problems.map((text) => ({ kind: "problem", text })),
-    ...warnings.map((text) => ({ kind: "warning", text })),
-    ...notes.map((text) => ({ kind: "note", text })),
+const SEVERITY_ORDER = { problem: 0, warning: 1, note: 2 };
+
+// Findings arrive as finished strings from checks.mjs; `details` adds the rule that
+// produced each one. The string arrays stay the source of truth for `check.mjs`.
+const detailList = (findings) => {
+  if (Array.isArray(findings.details) && findings.details.length) return findings.details;
+  return [
+    ...findings.problems.map((message) => ({ severity: "problem", message, rule: null })),
+    ...findings.warnings.map((message) => ({ severity: "warning", message, rule: null })),
+    ...findings.notes.map((message) => ({ severity: "note", message, rule: null })),
   ];
+};
+
+// Problems first; within a rank, one rule's findings sit together (a rule that fires
+// eight times is one thing to fix), then in the order the rule emitted them.
+const rankedFindings = (findings) =>
+  detailList(findings)
+    .map((item, position) => ({ ...item, position }))
+    .sort(
+      (a, b) =>
+        (SEVERITY_ORDER[a.severity] ?? 3) - (SEVERITY_ORDER[b.severity] ?? 3) ||
+        String(a.rule ?? "").localeCompare(String(b.rule ?? "")) ||
+        a.position - b.position,
+    );
+
+const anchorOf = (row) => `asset-${row.type}-${row.name}`;
+
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// A finding names a path; point it at that catalogue row when there is one.
+const rowFor = (message, catalogue) =>
+  [...catalogue]
+    .sort((a, b) => b.path.length - a.path.length)
+    .find((row) => new RegExp(`${escapeRegExp(row.path)}(?![a-z0-9-])`).test(message)) ?? null;
+
+const findingsSection = (findings, catalogue = []) => {
+  const { problems, warnings, notes } = findings;
+  const ranked = rankedFindings(findings);
+  const counts = new Map();
+  for (const item of ranked) {
+    if (!item.rule) continue;
+    const key = `${item.severity}:${item.rule}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
   return `
     <section class="card">
       <h2>Needs attention</h2>
       <p class="summary">${problems.length} problems, ${warnings.length} warnings, ${notes.length} notes</p>
       ${
-        all.length === 0
+        ranked.length === 0
           ? `<p class="empty ok">No problems — every asset validates.</p>`
-          : `<ul class="findings">${all
-              .map((finding) => `<li class="${finding.kind}">${escapeHtml(finding.text)}</li>`)
+          : `<ul class="findings">${ranked
+              .map((item) => {
+                const tally = item.rule ? counts.get(`${item.severity}:${item.rule}`) : 0;
+                const badge = item.rule
+                  ? `<span class="rule">${escapeHtml(item.rule)}${tally > 1 ? ` ×${tally}` : ""}</span>`
+                  : "";
+                const row = rowFor(item.message, catalogue);
+                const jump = row
+                  ? ` <a class="jump" href="#${escapeHtml(anchorOf(row))}" aria-label="Show ${escapeHtml(row.path)} in the catalogue">↓</a>`
+                  : "";
+                return `<li class="${item.severity}">${badge}${escapeHtml(item.message)}${jump}</li>`;
+              })
               .join("")}</ul>`
       }
     </section>`;
@@ -266,10 +371,17 @@ const pipelineSection = (pipeline) => {
     </section>`;
 };
 
-const evalsSection = (evals, evalTasks, unrecorded) => `
+const coverageLine = (coverage) => {
+  const tally = { result: 0, task: 0, waiver: 0, none: 0 };
+  for (const item of coverage) tally[item.state] = (tally[item.state] ?? 0) + 1;
+  return `${tally.result} with a recorded result, ${tally.task} with a task, ${tally.waiver} waived with "evals: none", ${tally.none} unaccounted`;
+};
+
+const evalsSection = (evals, evalTasks, unrecorded, coverage = []) => `
     <section class="card">
       <h2>Eval coverage</h2>
       <p class="summary">${evals.length} recorded result${evals.length === 1 ? "" : "s"} of ${evalTasks} task${evalTasks === 1 ? "" : "s"}</p>
+      ${coverage.length ? `<p class="summary">Assets with evidence: ${coverageLine(coverage)}.</p>` : ""}
       ${
         unrecorded.length
           ? `<p class="summary">Awaiting a first result: ${unrecorded.map(escapeHtml).join(", ")}</p>`
@@ -289,6 +401,125 @@ const evalsSection = (evals, evalTasks, unrecorded) => `
       </table></div>`
       }
     </section>`;
+
+const budgetSection = (budget) => {
+  if (!budget) return "";
+  const { tokens, assets, top = [], collisions = [] } = budget;
+  return `
+    <section class="card">
+      <h2>Context budget</h2>
+      <p class="summary">${assets} skills and agents carry about ${tokens} tokens of description on every turn.</p>
+      ${
+        top.length
+          ? `<ul class="budget">${top
+              .map((asset) => `<li><span class="path">${escapeHtml(asset.path)}</span><span class="cost">${asset.tokens}</span></li>`)
+              .join("")}</ul>`
+          : ""
+      }
+      ${
+        collisions.length
+          ? `<p class="summary">${collisions.length} pair${collisions.length === 1 ? "" : "s"} of descriptions a harness could not tell apart:</p><ul class="pairs">${collisions
+              .map((pair) => `<li>${pair.similarity.toFixed(2)} ${escapeHtml(pair.a)} ~ ${escapeHtml(pair.b)}</li>`)
+              .join("")}</ul>`
+          : `<p class="summary">No two descriptions overlap by 0.5 or more.</p>`
+      }
+    </section>`;
+};
+
+const staleSection = (stale) => {
+  if (!stale) return "";
+  const { days, rows } = stale;
+  return `
+    <section class="card">
+      <h2>Dead weight</h2>
+      <p class="summary">${rows.length} active asset${rows.length === 1 ? "" : "s"} with no recorded use in ${days} day${days === 1 ? "" : "s"}.</p>
+      ${
+        rows.length === 0
+          ? `<p class="empty ok">Every active asset was used inside the window.</p>`
+          : `<ul class="stale">${rows
+              .map(
+                (row) =>
+                  `<li><span class="path">${escapeHtml(row.path)}</span><span class="badge">${
+                    row.last ? `last ${escapeHtml(row.last)}` : "never"
+                  }</span><span class="dash">${row.count} hit${row.count === 1 ? "" : "s"}</span></li>`,
+              )
+              .join("")}</ul>`
+      }
+    </section>`;
+};
+
+const linkBadges = (row) =>
+  [
+    row.linked ? `<span class="badge active">${row.linked} linked</span>` : "",
+    row.missing ? `<span class="badge">${row.missing} missing</span>` : "",
+    row.dangling ? `<span class="badge deprecated">${row.dangling} dangling</span>` : "",
+    row.foreign ? `<span class="badge trial">${row.foreign} foreign</span>` : "",
+    row.copy ? `<span class="badge trial">${row.copy} copy</span>` : "",
+    row.drifted ? `<span class="badge deprecated">${row.drifted} drifted</span>` : "",
+    row.orphan ? `<span class="badge trial">${row.orphan} orphan</span>` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+const linksSection = (links) => {
+  if (!links || links.length === 0) return "";
+  const total = links.reduce((sum, row) => sum + row.expected, 0);
+  return `
+    <section class="card">
+      <h2>Harness links</h2>
+      <p class="summary">${total} expected link${total === 1 ? "" : "s"} across ${links.length} harness${links.length === 1 ? "" : "es"}.</p>
+      <ul class="links">${links
+        .map(
+          (row) =>
+            `<li><span class="path">${escapeHtml(row.target)}</span>${row.present ? linkBadges(row) : '<span class="badge">harness folder not found</span>'}</li>`,
+        )
+        .join("")}</ul>
+    </section>`;
+};
+
+const sinceSection = (since) => {
+  if (!since) return "";
+  const entries = [
+    ["assets", since.assets],
+    ["problems", since.problems],
+    ["warnings", since.warnings],
+    ["notes", since.notes],
+    ["eval results", since.evals],
+    ["eval tasks", since.evalTasks],
+    ["assets without evidence", since.unaccounted],
+  ];
+  const chips = (label, list, kind) =>
+    list && list.length
+      ? `<p class="summary">${label}: ${list.map((item) => `<span class="badge ${kind}">${escapeHtml(item)}</span>`).join(" ")}</p>`
+      : "";
+  return `
+    <section class="card">
+      <h2>Since the baseline</h2>
+      <ul class="since-list">${entries
+        .map(([label, value]) => {
+          const delta = Number(value) || 0;
+          const tone = delta > 0 ? " is-up" : delta < 0 ? " is-down" : "";
+          return `<li><span class="delta${tone}">${delta > 0 ? `+${delta}` : delta}</span> ${escapeHtml(label)}</li>`;
+        })
+        .join("")}</ul>
+      ${chips("New assets", since.newAssets, "active")}
+      ${chips("Removed assets", since.removedAssets, "deprecated")}
+      ${
+        since.newFindings && since.newFindings.length
+          ? `<p class="summary">New findings (${since.newFindings.length})</p><ul class="broken">${since.newFindings
+              .map((text) => `<li>${escapeHtml(text)}</li>`)
+              .join("")}</ul>`
+          : ""
+      }
+      ${
+        since.resolvedFindings && since.resolvedFindings.length
+          ? `<p class="summary">Resolved since the baseline (${since.resolvedFindings.length})</p><ul class="resolved">${since.resolvedFindings
+              .map((text) => `<li>${escapeHtml(text)}</li>`)
+              .join("")}</ul>`
+          : ""
+      }
+    </section>`;
+};
 
 const catalogueSection = (catalogue) => {
   const types = [...new Set(catalogue.map((row) => row.type))].sort();
@@ -312,17 +543,17 @@ const catalogueSection = (catalogue) => {
           <option value="name">Sort: name</option>
           <option value="type">Sort: type</option>
         </select>
-        <p class="count" id="filter-count">${catalogue.length} of ${catalogue.length} assets</p>
+        <p class="count" id="filter-count" role="status" aria-live="polite">${catalogue.length} of ${catalogue.length} assets</p>
       </div>
       ${
         catalogue.length === 0
           ? `<p class="empty">The catalogue is empty — nothing is listed yet.</p>`
           : `<div class="table-wrap"><table class="catalogue">
-        <thead><tr><th>Type</th><th>Name</th><th>Description</th><th>Harnesses</th><th>Status</th><th>Last mentioned</th></tr></thead>
+        <thead><tr><th id="th-type" aria-sort="none">Type</th><th id="th-name" aria-sort="none">Name</th><th>Description</th><th>Harnesses</th><th>Status</th><th>Last mentioned</th></tr></thead>
         <tbody>${catalogue
           .map((row) => {
             const harnesses = row.harnesses && row.harnesses.length ? row.harnesses.map(escapeHtml).join(", ") : "any";
-            return `<tr class="asset" data-type="${escapeHtml(row.type)}" data-status="${escapeHtml(row.status)}">
+            return `<tr class="asset" id="${escapeHtml(anchorOf(row))}" data-type="${escapeHtml(row.type)}" data-status="${escapeHtml(row.status)}">
           <td><span class="badge">${escapeHtml(row.type)}</span></td>
           <td><span class="path">${escapeHtml(row.path)}</span></td>
           <td class="desc">${escapeHtml(row.description || "—")}</td>
@@ -340,15 +571,31 @@ const catalogueSection = (catalogue) => {
 /**
  * render(data, { layout = "signal" } = {}) → string
  *
- * The whole page: stats, findings, pipeline, eval coverage, catalogue. `layout` picks
- * the stylesheet branch (`layout-signal` or `layout-editorial`); both share the markup.
+ * The whole page: stats, findings (ranked), pipeline, eval coverage, context budget,
+ * dead weight and harness links when the snapshot carries them, then the catalogue.
+ * `layout` picks the stylesheet branch (`layout-signal` or `layout-editorial`); both
+ * share the markup.
  */
 export function render(data, { layout = "signal" } = {}) {
   const chosen = LAYOUTS.has(layout) ? layout : "signal";
-  const { stats, findings, pipeline, evals, evalTasks = evals.length, evalsUnrecorded = [], catalogue } = data;
+  const {
+    stats,
+    findings,
+    pipeline,
+    evals,
+    evalTasks = evals.length,
+    evalsUnrecorded = [],
+    catalogue,
+    coverage = [],
+    budget = null,
+    stale = null,
+    links = null,
+    since = null,
+  } = data;
   const island = JSON.stringify(
     catalogue.map((row) => ({ type: row.type, name: row.name, status: row.status, harnesses: row.harnesses })),
   ).replace(/</g, "\\u003c");
+  const machine = [staleSection(stale), linksSection(links)].filter(Boolean).join("");
 
   return `<!doctype html>
 <html lang="en" class="layout-${chosen}">
@@ -374,12 +621,20 @@ export function render(data, { layout = "signal" } = {}) {
   <div class="stat${stats.problems ? " is-problem" : ""}"><span class="value">${stats.problems}</span><span class="label">problems</span></div>
 </div>
 
+${sinceSection(since)}
+
 <div class="panels">
-  ${findingsSection(findings)}
+  ${findingsSection(findings, catalogue)}
   ${pipelineSection(pipeline)}
 </div>
 
-${evalsSection(evals, evalTasks, evalsUnrecorded)}
+<div class="panels">
+  ${evalsSection(evals, evalTasks, evalsUnrecorded, coverage)}
+  ${budgetSection(budget)}
+</div>
+
+${machine ? `<div class="panels">${machine}</div>` : ""}
+
 ${catalogueSection(catalogue)}
 
 <p class="footnote">Generated by <code>node bin/perac report</code> from INDEX.md, the asset folders, evals/results and the check rules. The filters run in this page; no request leaves it.</p>
