@@ -438,3 +438,41 @@ fn catalog_names_and_profile_available_reject_escaping_links() {
     assert!(Catalog::assets(&ws2).is_empty());
     assert!(Profile::available(&ws2).is_empty());
 }
+
+#[test]
+fn starter_init_workspace_creates_empty_or_starter_without_clobbering() {
+    let dir = tempfile::tempdir().unwrap();
+    let empty_dest = dir.path().join("empty");
+    let ws_empty = perac_core::starter::init_workspace(&empty_dest, false).unwrap();
+    assert!(empty_dest.join("INDEX.md").is_file());
+    assert!(empty_dest.join("skills").is_dir());
+    assert!(empty_dest.join("agents").is_dir());
+    assert!(empty_dest.join("profiles").is_dir());
+    assert!(empty_dest.join("evals/tasks").is_dir());
+    assert!(empty_dest.join("evals/routes").is_dir());
+    assert!(empty_dest.join("evals/results").is_dir());
+    assert!(perac_core::checks::run(&ws_empty).ok);
+
+    let starter_dest = dir.path().join("starter");
+    fs::create_dir_all(starter_dest.join("skills/code-review")).unwrap();
+    fs::write(
+        starter_dest.join("skills/code-review/SKILL.md"),
+        "---\nname: code-review\ndescription: Use when custom reviewing.\nevals: none\n---\n",
+    )
+    .unwrap();
+    let (ws_starter, init_res) =
+        perac_core::starter::init_workspace_detailed(&starter_dest, true).unwrap();
+    assert!(
+        init_res
+            .skipped
+            .contains(&"skills/code-review/SKILL.md".to_string())
+    );
+    assert!(init_res.created.contains(&"INDEX.md".to_string()));
+    assert!(
+        fs::read_to_string(starter_dest.join("skills/code-review/SKILL.md"))
+            .unwrap()
+            .contains("custom reviewing")
+    );
+    assert_eq!(Catalog::names(&ws_starter, AssetType::Skill).len(), 13);
+    assert_eq!(Catalog::names(&ws_starter, AssetType::Agent).len(), 1);
+}

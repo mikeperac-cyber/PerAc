@@ -168,11 +168,11 @@ fn classify(
     }
 }
 
-fn format_utc_date(ms: i64) -> Option<String> {
+pub(crate) fn format_utc_date(ms: i64) -> Option<String> {
     DateTime::<Utc>::from_timestamp_millis(ms).map(|dt| dt.format("%Y-%m-%d").to_string())
 }
 
-fn collect_eval_result_assets(ws: &Workspace) -> HashSet<String> {
+pub(crate) fn collect_eval_result_assets(ws: &Workspace) -> HashSet<String> {
     let mut assets = HashSet::new();
     let Ok(dir) = ws.confine("evals/results") else {
         return assets;

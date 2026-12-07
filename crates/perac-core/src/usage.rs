@@ -15,7 +15,8 @@ use serde_json::{Map, Value};
 use walkdir::WalkDir;
 
 use crate::harness::HarnessKind;
-use crate::{AssetType, Catalog, PeracError, Workspace};
+use crate::prune::{collect_eval_result_assets, format_utc_date};
+use crate::{AssetType, Catalog, IndexTable, PeracError, Status, Workspace};
 
 const MS_PER_DAY: i64 = 86_400_000;
 
@@ -107,6 +108,126 @@ pub struct UsageScan {
     pub lines: usize,
     pub rows: Vec<UsageRow>,
     pub unsupported_sources: Vec<String>,
+}
+
+/// Skill or agent with no recorded invocation within the configured window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnusedAsset {
+    #[serde(rename = "type")]
+    pub asset_type: AssetType,
+    pub name: String,
+    pub asset: String,
+    pub status: Status,
+    pub hits: u64,
+    pub last: Option<String>,
+    #[serde(rename = "hasResult")]
+    pub has_result: bool,
+    pub harnesses: String,
+}
+
+/// Recorded usage summary for an asset marked `deprecated` in `INDEX.md`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeprecatedUsage {
+    pub asset: String,
+    pub hits: u64,
+    pub last: Option<String>,
+}
+
+/// Lists catalogued skills and agents with zero invocations (or last invocation older than `stale_days`).
+pub fn unused_assets(
+    ws: &Workspace,
+    scan: &UsageScan,
+    stale_days: u64,
+    now_ms: Option<i64>,
+) -> Vec<UnusedAsset> {
+    let table = IndexTable::load(ws).ok();
+    let eval_assets = collect_eval_result_assets(ws);
+
+    let mut usage_by_asset: HashMap<(AssetType, &str), &UsageRow> =
+        HashMap::with_capacity(scan.rows.len());
+    for row in &scan.rows {
+        usage_by_asset.insert((row.asset_type, row.name.as_str()), row);
+    }
+
+    let now = now_ms.unwrap_or_else(|| Utc::now().timestamp_millis());
+    let stale_cutoff = (stale_days > 0).then(|| days_cutoff_ms(now, stale_days));
+    let mut unused = Vec::new();
+
+    for &asset_type in &[AssetType::Skill, AssetType::Agent] {
+        for name in Catalog::names(ws, asset_type) {
+            let row = usage_by_asset.get(&(asset_type, name.as_str())).copied();
+            let is_unused = match row {
+                None => true,
+                Some(r) => stale_cutoff.is_some_and(|c| r.last_ms > 0 && r.last_ms < c),
+            };
+            if !is_unused {
+                continue;
+            }
+
+            let asset_path = Catalog::path_of(asset_type, &name);
+            let status = table
+                .as_ref()
+                .and_then(|t| t.status_for(&asset_path))
+                .unwrap_or(Status::Active);
+            let harnesses = table
+                .as_ref()
+                .and_then(|t| t.harnesses_for(&asset_path))
+                .map(|list| list.join(", "))
+                .unwrap_or_else(|| "any harness".to_string());
+            let eval_key = format!("{}/{}", asset_type.dir_name(), name);
+            let has_result = eval_assets.contains(&eval_key) || eval_assets.contains(&asset_path);
+
+            unused.push(UnusedAsset {
+                asset_type,
+                name,
+                asset: asset_path,
+                status,
+                hits: row.map_or(0, |r| r.count),
+                last: row.and_then(|r| {
+                    (r.last_ms > 0)
+                        .then(|| format_utc_date(r.last_ms))
+                        .flatten()
+                }),
+                has_result,
+                harnesses,
+            });
+        }
+    }
+
+    unused
+}
+
+/// Lists assets marked `deprecated` in `INDEX.md` along with their recorded transcript usage.
+pub fn deprecated_usage(ws: &Workspace, scan: &UsageScan) -> Vec<DeprecatedUsage> {
+    let Ok(table) = IndexTable::load(ws) else {
+        return Vec::new();
+    };
+    let mut usage_by_asset: HashMap<(AssetType, &str), &UsageRow> =
+        HashMap::with_capacity(scan.rows.len());
+    for row in &scan.rows {
+        usage_by_asset.insert((row.asset_type, row.name.as_str()), row);
+    }
+
+    let mut deprecated = Vec::new();
+    for &asset_type in &[AssetType::Skill, AssetType::Agent] {
+        for name in Catalog::names(ws, asset_type) {
+            let asset_path = Catalog::path_of(asset_type, &name);
+            if table.status_for(&asset_path) != Some(Status::Deprecated) {
+                continue;
+            }
+            let row = usage_by_asset.get(&(asset_type, name.as_str())).copied();
+            deprecated.push(DeprecatedUsage {
+                asset: asset_path,
+                hits: row.map_or(0, |r| r.count),
+                last: row.and_then(|r| {
+                    (r.last_ms > 0)
+                        .then(|| format_utc_date(r.last_ms))
+                        .flatten()
+                }),
+            });
+        }
+    }
+    deprecated
 }
 
 /// Streams harness JSONL transcripts to count recorded skill and agent invocations.

@@ -1,0 +1,1441 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use perac_core::budget::{self, BudgetItem, Collision, ProfileBudget};
+use perac_core::checks::{self, Severity};
+use perac_core::doctor::{self, DoctorOptions};
+use perac_core::evals::{self, EvalRunOptions, EvalVerdict};
+use perac_core::harness::{HarnessKind, McpServerSpec};
+use perac_core::mcp;
+use perac_core::provider::OllamaProvider;
+use perac_core::prune;
+use perac_core::route;
+use perac_core::starter;
+use perac_core::sync::{self, SyncOptions};
+use perac_core::text;
+use perac_core::usage::{self, UsageOptions, UsageSource};
+use perac_core::{PeracError, Status, Workspace};
+use serde::Serialize;
+
+#[derive(Parser)]
+#[command(
+    name = "perac",
+    version,
+    about = "Control plane and harness manager for personal agent tooling"
+)]
+struct Cli {
+    /// Workspace directory (defaults to $PERAC_WORKSPACE or ~/.perac)
+    #[arg(long, global = true, value_name = "PATH")]
+    workspace: Option<PathBuf>,
+
+    /// Emit pure JSON output to stdout
+    #[arg(long, global = true)]
+    json: bool,
+
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Bootstrap a workspace, optionally enable git pre-commit hook, sync harnesses, and verify
+    Init(InitArgs),
+    /// Link or render active skills, agents, and profiles into harnesses (dry-run by default)
+    Sync(SyncArgs),
+    /// Audit link health, MCP registration, and git hook across harnesses
+    Doctor(DoctorArgs),
+    /// Validate workspace rules, INDEX.md parity, eval coverage, secrets, and machine paths
+    Check(CheckArgs),
+    /// Measure standing context token cost per asset and profile, and detect overlaps
+    Budget(BudgetArgs),
+    /// Validate and run prompt-to-asset routing evals (offline lexical or Ollama)
+    Route(RouteArgs),
+    /// List, validate, run (via Ollama), or override eval tasks and results
+    Eval(EvalArgs),
+    /// Scan harness JSONL transcripts for recorded skill and agent invocations
+    Usage(UsageArgs),
+    /// Score assets keep/narrow/deprecate from usage, evals, and profiles (dry-run by default)
+    Prune(PruneArgs),
+    /// Serve the embedded read-only stdio MCP server (5 tools)
+    Mcp,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum TargetArg {
+    Claude,
+    Codex,
+    Cursor,
+    Gemini,
+}
+
+impl From<TargetArg> for HarnessKind {
+    fn from(value: TargetArg) -> Self {
+        match value {
+            TargetArg::Claude => HarnessKind::Claude,
+            TargetArg::Codex => HarnessKind::Codex,
+            TargetArg::Cursor => HarnessKind::Cursor,
+            TargetArg::Gemini => HarnessKind::Gemini,
+        }
+    }
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum SourceArg {
+    All,
+    Claude,
+    Codex,
+    Cursor,
+    Gemini,
+}
+
+impl From<SourceArg> for UsageSource {
+    fn from(value: SourceArg) -> Self {
+        match value {
+            SourceArg::All => UsageSource::All,
+            SourceArg::Claude => UsageSource::Claude,
+            SourceArg::Codex => UsageSource::Codex,
+            SourceArg::Cursor => UsageSource::Cursor,
+            SourceArg::Gemini => UsageSource::Gemini,
+        }
+    }
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum VerdictArg {
+    Keep,
+    Narrow,
+    Remove,
+}
+
+impl From<VerdictArg> for EvalVerdict {
+    fn from(value: VerdictArg) -> Self {
+        match value {
+            VerdictArg::Keep => EvalVerdict::Keep,
+            VerdictArg::Narrow => EvalVerdict::Narrow,
+            VerdictArg::Remove => EvalVerdict::Remove,
+        }
+    }
+}
+
+#[derive(Args)]
+struct InitArgs {
+    /// Materialize the embedded starter skills, agent, profiles, and evals
+    #[arg(long)]
+    starter: bool,
+
+    /// Target harness(es) to sync
+    #[arg(long = "target", value_enum, value_delimiter = ',')]
+    targets: Vec<TargetArg>,
+
+    /// Profile name to sync instead of the whole workspace
+    #[arg(long)]
+    profile: Option<String>,
+
+    /// Override destination directory (requires a single --target)
+    #[arg(long)]
+    dest: Option<PathBuf>,
+
+    /// Apply changes to git hooks and harness targets (dry-run otherwise)
+    #[arg(long)]
+    apply: bool,
+}
+
+#[derive(Args)]
+struct SyncArgs {
+    /// Target harness(es) to sync
+    #[arg(long = "target", value_enum, value_delimiter = ',')]
+    targets: Vec<TargetArg>,
+
+    /// Profile name to sync instead of the whole workspace
+    #[arg(long)]
+    profile: Option<String>,
+
+    /// Override destination directory (requires a single --target)
+    #[arg(long)]
+    dest: Option<PathBuf>,
+
+    /// Apply filesystem changes to harness targets (dry-run otherwise)
+    #[arg(long)]
+    apply: bool,
+
+    /// Replace existing copies or foreign links after creating timestamped backups
+    #[arg(long)]
+    force: bool,
+}
+
+#[derive(Args)]
+struct DoctorArgs {
+    /// Target harness(es) to audit
+    #[arg(long = "target", value_enum, value_delimiter = ',')]
+    targets: Vec<TargetArg>,
+
+    /// Override destination directory (requires a single --target)
+    #[arg(long)]
+    dest: Option<PathBuf>,
+
+    /// Plan or execute mechanical repairs (dangling links, identical copies, drifted Cursor .mdc)
+    #[arg(long)]
+    fix: bool,
+
+    /// Apply repairs with timestamped backups (dry-run otherwise)
+    #[arg(long)]
+    apply: bool,
+}
+
+#[derive(Args)]
+struct CheckArgs {
+    /// Print nothing on pass (errors still print to stderr)
+    #[arg(long)]
+    quiet: bool,
+}
+
+#[derive(Args)]
+struct BudgetArgs {
+    /// Measure a single profile instead of the whole workspace
+    #[arg(long)]
+    profile: Option<String>,
+
+    /// Fail with exit code 1 if carried tokens exceed this limit
+    #[arg(long)]
+    max: Option<i64>,
+
+    /// Jaccard similarity threshold (0..=1) for collision reporting
+    #[arg(long, default_value_t = 0.5)]
+    threshold: f64,
+}
+
+#[derive(Args)]
+struct RouteArgs {
+    /// Validate evals/routes/*.md cases without executing routing
+    #[arg(long)]
+    check: bool,
+
+    /// Route via Ollama using this model instead of the offline lexical router
+    #[arg(long)]
+    model: Option<String>,
+
+    /// Ollama base URL (defaults to OLLAMA_HOST or http://127.0.0.1:11434)
+    #[arg(long)]
+    ollama_url: Option<String>,
+
+    /// Minimum required accuracy (0..=1); exits 1 if below
+    #[arg(long)]
+    min: Option<f64>,
+
+    /// Request timeout in seconds for model calls
+    #[arg(long, default_value_t = 300)]
+    timeout: u64,
+}
+
+#[derive(Args)]
+struct EvalArgs {
+    #[command(subcommand)]
+    command: Option<EvalSubcommand>,
+}
+
+#[derive(Subcommand)]
+enum EvalSubcommand {
+    /// List eval tasks in evals/tasks/
+    List,
+    /// Validate eval tasks and result files
+    Check,
+    /// Run baseline vs. with-asset prompt and grade with Ollama LLM-as-judge
+    Run {
+        /// Eval task name (stem of evals/tasks/<task>.md)
+        task: String,
+        /// Ollama model used for baseline and with-asset runs
+        #[arg(long)]
+        model: String,
+        /// Ollama judge model (defaults to --model)
+        #[arg(long)]
+        judge: Option<String>,
+        /// Ollama base URL (defaults to OLLAMA_HOST or http://127.0.0.1:11434)
+        #[arg(long)]
+        ollama_url: Option<String>,
+        /// Request timeout in seconds per generation call
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
+    },
+    /// Record a human verdict override on an existing eval result file
+    Override {
+        /// Result file path (e.g. evals/results/task-2026-12-07.md)
+        result: String,
+        /// Override verdict
+        #[arg(long, value_enum)]
+        verdict: VerdictArg,
+        /// Optional rationale recorded alongside the override
+        #[arg(long)]
+        note: Option<String>,
+    },
+}
+
+#[derive(Args)]
+struct UsageArgs {
+    /// Only count invocations within the last N days (0 = all time)
+    #[arg(long, default_value_t = 0)]
+    days: u64,
+
+    /// Transcript source to scan
+    #[arg(long, value_enum, default_value_t = SourceArg::All)]
+    source: SourceArg,
+
+    /// List catalogued skills and agents with no recorded use
+    #[arg(long)]
+    unused: bool,
+
+    /// Treat uses older than this duration (e.g. 90d, 12w, 6m, 1y) as unused
+    #[arg(long, default_value = "0")]
+    stale: String,
+
+    /// List assets marked deprecated in INDEX.md alongside recorded hits
+    #[arg(long)]
+    deprecated: bool,
+
+    /// Exit 1 when any active asset has no recorded use
+    #[arg(long)]
+    strict: bool,
+}
+
+#[derive(Args)]
+struct PruneArgs {
+    /// Treat uses older than this duration (e.g. 90d, 12w, 6m, 1y) as stale
+    #[arg(long, default_value = "0")]
+    stale: String,
+
+    /// Only scan transcripts from the last N days (0 = all time)
+    #[arg(long, default_value_t = 0)]
+    days: u64,
+
+    /// Transcript source to scan
+    #[arg(long, value_enum, default_value_t = SourceArg::All)]
+    source: SourceArg,
+
+    /// Mark deprecate verdicts as deprecated in INDEX.md (dry-run otherwise)
+    #[arg(long)]
+    apply: bool,
+}
+
+enum CliError {
+    Usage(String),
+    Runtime(String),
+    Silent(u8),
+}
+
+impl From<PeracError> for CliError {
+    fn from(err: PeracError) -> Self {
+        CliError::Runtime(err.to_string())
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let code = match dispatch(cli) {
+        Ok(()) => 0,
+        Err(CliError::Usage(msg)) => {
+            eprintln!("error: {msg}");
+            2
+        }
+        Err(CliError::Runtime(msg)) => {
+            eprintln!("error: {msg}");
+            1
+        }
+        Err(CliError::Silent(code)) => code,
+    };
+    let _ = io::stdout().flush();
+    let _ = io::stderr().flush();
+    ExitCode::from(code)
+}
+
+fn dispatch(cli: Cli) -> Result<(), CliError> {
+    let ws_arg = cli.workspace.as_deref();
+    let json = cli.json;
+
+    match cli.command {
+        Commands::Init(args) => run_init(ws_arg, json, args),
+        Commands::Sync(args) => run_sync(ws_arg, json, args),
+        Commands::Doctor(args) => run_doctor(ws_arg, json, args),
+        Commands::Check(args) => run_check(ws_arg, json, args),
+        Commands::Budget(args) => run_budget(ws_arg, json, args),
+        Commands::Route(args) => run_route(ws_arg, json, args),
+        Commands::Eval(args) => run_eval(ws_arg, json, args),
+        Commands::Usage(args) => run_usage(ws_arg, json, args),
+        Commands::Prune(args) => run_prune(ws_arg, json, args),
+        Commands::Mcp => run_mcp(ws_arg),
+    }
+}
+
+fn emit_json<T: Serialize>(value: &T) -> Result<(), CliError> {
+    let text = serde_json::to_string_pretty(value).map_err(PeracError::from)?;
+    println!("{text}");
+    Ok(())
+}
+
+fn open_workspace(explicit: Option<&Path>) -> Result<Workspace, CliError> {
+    let root = Workspace::resolve_default(explicit.map(Path::to_path_buf));
+    Ok(Workspace::open(root)?)
+}
+
+fn resolve_targets_and_bases(
+    targets: &[TargetArg],
+    dest: Option<&Path>,
+) -> Result<(Vec<HarnessKind>, BTreeMap<HarnessKind, PathBuf>), CliError> {
+    let mut kinds: Vec<HarnessKind> = targets.iter().copied().map(HarnessKind::from).collect();
+    kinds.sort();
+    kinds.dedup();
+
+    let mut base_overrides = BTreeMap::new();
+    if let Some(dest_path) = dest {
+        if kinds.is_empty() {
+            return Err(CliError::Usage(
+                "--dest requires a single --target <claude|codex|cursor|gemini>".to_string(),
+            ));
+        }
+        if kinds.len() > 1 {
+            return Err(CliError::Usage(
+                "--dest can only be used with a single --target".to_string(),
+            ));
+        }
+        base_overrides.insert(kinds[0], dest_path.to_path_buf());
+    }
+
+    Ok((kinds, base_overrides))
+}
+
+fn perac_mcp_spec(explicit_workspace: Option<&Path>, ws: &Workspace) -> McpServerSpec {
+    let command = std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "perac".to_string());
+    let args = if explicit_workspace.is_some() {
+        vec![
+            "--workspace".to_string(),
+            ws.root().to_string_lossy().into_owned(),
+            "mcp".to_string(),
+        ]
+    } else {
+        vec!["mcp".to_string()]
+    };
+    McpServerSpec {
+        name: "perac".to_string(),
+        command,
+        args,
+    }
+}
+
+#[derive(Serialize)]
+struct HookOutcome {
+    ok: bool,
+    status: String,
+}
+
+fn configure_git_hook(ws: &Workspace, apply: bool) -> HookOutcome {
+    let in_git = Command::new("git")
+        .args(["rev-parse", "--git-dir"])
+        .current_dir(ws.root())
+        .output()
+        .is_ok_and(|out| out.status.success());
+
+    if !in_git {
+        return HookOutcome {
+            ok: true,
+            status: "not a git repository — skipping pre-commit hook".to_string(),
+        };
+    }
+
+    let hooks_path = Command::new("git")
+        .args(["config", "--get", "core.hooksPath"])
+        .current_dir(ws.root())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .unwrap_or_default();
+
+    if !hooks_path.is_empty() && hooks_path != "hooks" {
+        return HookOutcome {
+            ok: true,
+            status: format!("core.hooksPath is \"{hooks_path}\" — leaving it alone"),
+        };
+    }
+
+    let hook_rel = "hooks/pre-commit";
+    let hook_abs = match ws.confine(hook_rel) {
+        Ok(p) => p,
+        Err(err) => {
+            return HookOutcome {
+                ok: false,
+                status: format!("failed to resolve {hook_rel}: {err}"),
+            };
+        }
+    };
+
+    if hooks_path == "hooks" && hook_abs.is_file() {
+        return HookOutcome {
+            ok: true,
+            status: "pre-commit hook already enabled (core.hooksPath = hooks)".to_string(),
+        };
+    }
+
+    if !apply {
+        return HookOutcome {
+            ok: true,
+            status: "would enable hooks/pre-commit (core.hooksPath = hooks)".to_string(),
+        };
+    }
+
+    if !hook_abs.exists() {
+        if let Some(parent) = hook_abs.parent()
+            && let Err(err) = fs::create_dir_all(parent)
+        {
+            return HookOutcome {
+                ok: false,
+                status: format!("failed to create hooks directory: {err}"),
+            };
+        }
+        let script =
+            "#!/bin/sh\n# Validate PerAc workspace before commit.\nexec perac check --quiet\n";
+        if let Err(err) = fs::write(&hook_abs, script) {
+            return HookOutcome {
+                ok: false,
+                status: format!("failed to write {hook_rel}: {err}"),
+            };
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&hook_abs, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    if hooks_path != "hooks" {
+        match Command::new("git")
+            .args(["config", "core.hooksPath", "hooks"])
+            .current_dir(ws.root())
+            .output()
+        {
+            Ok(out) if out.status.success() => {}
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return HookOutcome {
+                    ok: false,
+                    status: format!("failed to set core.hooksPath: {err}"),
+                };
+            }
+            Err(err) => {
+                return HookOutcome {
+                    ok: false,
+                    status: format!("failed to invoke git config: {err}"),
+                };
+            }
+        }
+    }
+
+    HookOutcome {
+        ok: true,
+        status: "pre-commit hook enabled (core.hooksPath = hooks)".to_string(),
+    }
+}
+
+#[derive(Serialize)]
+struct InitJson<'a> {
+    ok: bool,
+    starter: bool,
+    apply: bool,
+    created: &'a [String],
+    skipped: &'a [String],
+    hook: &'a str,
+    sync: &'a perac_core::SyncReport,
+    doctor: &'a perac_core::DoctorReport,
+    check: &'a perac_core::CheckReport,
+}
+
+fn run_init(explicit_ws: Option<&Path>, json: bool, args: InitArgs) -> Result<(), CliError> {
+    let (targets, base_overrides) = resolve_targets_and_bases(&args.targets, args.dest.as_deref())?;
+    let ws_root = Workspace::resolve_default(explicit_ws.map(Path::to_path_buf));
+    let (ws, init_res) = starter::init_workspace_detailed(&ws_root, args.starter)?;
+
+    let hook = configure_git_hook(&ws, args.apply);
+    let mcp_spec = perac_mcp_spec(explicit_ws, &ws);
+    let sync_report = sync::plan_and_apply(
+        &ws,
+        &SyncOptions {
+            targets: targets.clone(),
+            base_overrides: base_overrides.clone(),
+            profile: args.profile.clone(),
+            mcp_servers: vec![mcp_spec],
+            force: false,
+            apply: args.apply,
+        },
+    )?;
+
+    let doctor_report = doctor::audit(
+        &ws,
+        &DoctorOptions {
+            targets,
+            base_overrides,
+            expected_mcps: vec!["perac".to_string()],
+            fix: false,
+            apply: false,
+        },
+    )?;
+    let check_report = checks::run(&ws);
+    let ok = hook.ok && doctor_report.ok && check_report.ok;
+
+    if json {
+        emit_json(&InitJson {
+            ok,
+            starter: args.starter,
+            apply: args.apply,
+            created: &init_res.created,
+            skipped: &init_res.skipped,
+            hook: &hook.status,
+            sync: &sync_report,
+            doctor: &doctor_report,
+            check: &check_report,
+        })?;
+        return if ok { Ok(()) } else { Err(CliError::Silent(1)) };
+    }
+
+    println!(
+        "initialized {} ({} created, {} skipped){}",
+        ws.root().display(),
+        init_res.created.len(),
+        init_res.skipped.len(),
+        if args.apply { "" } else { " (dry run)" }
+    );
+    println!("hook: {}", hook.status);
+    print_sync_summary(&sync_report);
+    print_doctor_summary(&doctor_report);
+    print_check_summary(&check_report, false);
+
+    if !args.apply {
+        println!("\ndry run — re-run with --apply to configure hooks, harness links, and MCP.");
+    }
+
+    if ok { Ok(()) } else { Err(CliError::Silent(1)) }
+}
+
+fn run_sync(explicit_ws: Option<&Path>, json: bool, args: SyncArgs) -> Result<(), CliError> {
+    let (targets, base_overrides) = resolve_targets_and_bases(&args.targets, args.dest.as_deref())?;
+    let ws = open_workspace(explicit_ws)?;
+    let report = sync::plan_and_apply(
+        &ws,
+        &SyncOptions {
+            targets,
+            base_overrides,
+            profile: args.profile,
+            mcp_servers: Vec::new(),
+            force: args.force,
+            apply: args.apply,
+        },
+    )?;
+
+    if json {
+        emit_json(&report)?;
+    } else {
+        print_sync_summary(&report);
+        if !args.apply {
+            println!("\ndry run — nothing changed. Re-run with --apply to apply links.");
+        }
+    }
+    Ok(())
+}
+
+fn print_sync_summary(report: &perac_core::SyncReport) {
+    if report.actions.is_empty() {
+        println!("no harness actions planned");
+    } else {
+        for item in &report.actions {
+            let suffix = item
+                .backup
+                .as_deref()
+                .map(|b| format!(" (backup: {b})"))
+                .unwrap_or_default();
+            println!(
+                "  {:<7} {:<24} {}{}",
+                item.harness, item.action, item.asset, suffix
+            );
+        }
+    }
+    if !report.skipped.is_empty() {
+        println!("skipped: {}", report.skipped.join(", "));
+    }
+    for warning in &report.warnings {
+        eprintln!("! {warning}");
+    }
+}
+
+fn run_doctor(explicit_ws: Option<&Path>, json: bool, args: DoctorArgs) -> Result<(), CliError> {
+    let (targets, base_overrides) = resolve_targets_and_bases(&args.targets, args.dest.as_deref())?;
+    let ws = open_workspace(explicit_ws)?;
+    let report = doctor::audit(
+        &ws,
+        &DoctorOptions {
+            targets,
+            base_overrides,
+            expected_mcps: vec!["perac".to_string()],
+            fix: args.fix,
+            apply: args.apply,
+        },
+    )?;
+
+    if json {
+        emit_json(&report)?;
+    } else {
+        print_doctor_summary(&report);
+    }
+
+    if report.errors.is_empty() {
+        Ok(())
+    } else {
+        Err(CliError::Silent(1))
+    }
+}
+
+fn print_doctor_summary(report: &perac_core::DoctorReport) {
+    for h in &report.per_harness {
+        println!(
+            "  {:<7} present={:<5} linked={} missing={} dangling={} foreign={} copy={} drifted={} orphan={}",
+            h.target,
+            h.present,
+            h.linked,
+            h.missing,
+            h.dangling,
+            h.foreign,
+            h.copy,
+            h.drifted,
+            h.orphan
+        );
+    }
+    if !report.repairs.is_empty() {
+        println!("repairs:");
+        for r in &report.repairs {
+            let state = if r.applied { "applied" } else { "planned" };
+            let bak = r
+                .backup
+                .as_deref()
+                .map(|b| format!(" (backup: {b})"))
+                .unwrap_or_default();
+            println!("  [{state}] {}: {} ({}){bak}", r.harness, r.asset, r.action);
+        }
+    }
+    for w in &report.warnings {
+        eprintln!("! {w}");
+    }
+    for e in &report.errors {
+        eprintln!("✗ {e}");
+    }
+    println!(
+        "hook: {}",
+        if report.hook_enabled {
+            "enabled"
+        } else {
+            "not enabled"
+        }
+    );
+}
+
+fn run_check(explicit_ws: Option<&Path>, json: bool, args: CheckArgs) -> Result<(), CliError> {
+    let ws = open_workspace(explicit_ws)?;
+    let report = checks::run(&ws);
+
+    if json {
+        emit_json(&report)?;
+        return if report.ok {
+            Ok(())
+        } else {
+            Err(CliError::Silent(1))
+        };
+    }
+
+    print_check_summary(&report, args.quiet);
+    if report.ok {
+        Ok(())
+    } else {
+        Err(CliError::Silent(1))
+    }
+}
+
+fn print_check_summary(report: &perac_core::CheckReport, quiet: bool) {
+    if !report.ok {
+        for problem in &report.problems {
+            eprintln!("✗ {problem}");
+        }
+        for warning in &report.warnings {
+            eprintln!("! {warning}");
+        }
+        eprintln!(
+            "\n{} problem(s) in {} asset(s).",
+            report.problems.len(),
+            report.assets
+        );
+        return;
+    }
+
+    if quiet {
+        return;
+    }
+
+    for warning in &report.warnings {
+        eprintln!("! {warning}");
+    }
+    if report.warnings.is_empty() {
+        println!("✓ {} asset(s) valid", report.assets);
+    } else {
+        println!(
+            "✓ {} asset(s) valid, {} warning(s)",
+            report.assets,
+            report.warnings.len()
+        );
+    }
+    for note in &report.notes {
+        println!("\n{note}");
+    }
+}
+
+#[derive(Serialize)]
+struct BudgetJson {
+    profile: Option<String>,
+    #[serde(rename = "totalTokens")]
+    total_tokens: usize,
+    max: Option<usize>,
+    over: bool,
+    assets: Vec<BudgetItem>,
+    profiles: Vec<ProfileBudget>,
+    collisions: Vec<Collision>,
+}
+
+fn run_budget(explicit_ws: Option<&Path>, json: bool, args: BudgetArgs) -> Result<(), CliError> {
+    if !args.threshold.is_finite() || !(0.0..=1.0).contains(&args.threshold) {
+        return Err(CliError::Usage(format!(
+            "--threshold \"{}\" must be between 0 and 1",
+            args.threshold
+        )));
+    }
+    let max_tokens = match args.max {
+        None => None,
+        Some(v) if v > 0 => Some(v as usize),
+        Some(v) => {
+            return Err(CliError::Usage(format!(
+                "--max \"{v}\" must be a positive integer"
+            )));
+        }
+    };
+
+    let ws = open_workspace(explicit_ws)?;
+    let all = budget::measure(&ws);
+    let selected = match args.profile.as_deref() {
+        Some(profile) => budget::for_profile(&ws, &all, profile)?,
+        None => all.clone(),
+    };
+    let active = budget::carried(&selected);
+    let total_tokens = budget::total(&active);
+    let collisions = budget::collisions(&active, args.threshold);
+    let profiles = budget::by_profile(&ws, &all);
+    let over = max_tokens.is_some_and(|limit| total_tokens > limit);
+
+    if json {
+        emit_json(&BudgetJson {
+            profile: args.profile,
+            total_tokens,
+            max: max_tokens,
+            over,
+            assets: active,
+            profiles,
+            collisions,
+        })?;
+        if over {
+            if let Some(limit) = max_tokens {
+                eprintln!("over budget: {total_tokens} tokens, limit {limit}");
+            }
+            return Err(CliError::Silent(1));
+        }
+        return Ok(());
+    }
+
+    let profile_note = args
+        .profile
+        .as_deref()
+        .map(|p| format!(" in profile {p}"))
+        .unwrap_or_default();
+    println!(
+        "{} asset(s){profile_note} carry about {total_tokens} tokens of description\n",
+        active.len()
+    );
+    for asset in &active {
+        println!("  {:>4}  {}", asset.tokens, asset.path);
+    }
+    if args.profile.is_none() && !profiles.is_empty() {
+        println!("\nby profile:");
+        for entry in &profiles {
+            println!(
+                "  {:>4}  {} ({} asset(s))",
+                entry.tokens, entry.profile, entry.assets
+            );
+        }
+    }
+    if collisions.is_empty() {
+        println!(
+            "\nno two descriptions overlap by {} or more",
+            args.threshold
+        );
+    } else {
+        println!(
+            "\n{} pair(s) of descriptions overlap by {} or more:",
+            collisions.len(),
+            args.threshold
+        );
+        for pair in &collisions {
+            println!("  {:.2}  {}  ~  {}", pair.similarity, pair.a, pair.b);
+        }
+    }
+
+    if let Some(limit) = max_tokens
+        && over
+    {
+        eprintln!("\nover budget: {total_tokens} tokens, limit {limit}");
+        return Err(CliError::Silent(1));
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct RouteCheckJson<'a> {
+    ok: bool,
+    cases: usize,
+    problems: &'a [String],
+}
+
+fn run_route(explicit_ws: Option<&Path>, json: bool, args: RouteArgs) -> Result<(), CliError> {
+    if let Some(min_acc) = args.min
+        && (!min_acc.is_finite() || !(0.0..=1.0).contains(&min_acc))
+    {
+        return Err(CliError::Usage(format!(
+            "--min \"{min_acc}\" must be between 0 and 1"
+        )));
+    }
+    if args.timeout == 0 {
+        return Err(CliError::Usage(
+            "--timeout must be a positive number of seconds".to_string(),
+        ));
+    }
+    if args.model.as_deref().is_some_and(|m| m.trim().is_empty()) {
+        return Err(CliError::Usage("--model cannot be empty".to_string()));
+    }
+
+    let ws = open_workspace(explicit_ws)?;
+    let suite = route::load_cases(&ws);
+    if !suite.problems.is_empty() {
+        if args.check && json {
+            emit_json(&RouteCheckJson {
+                ok: false,
+                cases: suite.cases.len(),
+                problems: &suite.problems,
+            })?;
+        }
+        for problem in &suite.problems {
+            eprintln!("✗ {problem}");
+        }
+        return Err(CliError::Silent(1));
+    }
+
+    if args.check {
+        if json {
+            emit_json(&RouteCheckJson {
+                ok: true,
+                cases: suite.cases.len(),
+                problems: &suite.problems,
+            })?;
+        } else if suite.cases.is_empty() {
+            println!(
+                "no routing cases yet — add evals/routes/<name>.md with lines like: - <prompt> -> skills/<name>"
+            );
+        } else {
+            println!("✓ {} routing case(s) valid", suite.cases.len());
+        }
+        return Ok(());
+    }
+
+    let report = match args.model.as_deref() {
+        Some(model) => {
+            let provider = OllamaProvider::new(args.ollama_url);
+            route::run_model(&ws, &suite, &provider, model, args.timeout)?
+        }
+        None => route::run_lexical(&ws, &suite),
+    };
+
+    if json {
+        emit_json(&report)?;
+    } else {
+        println!("router: {}", report.router);
+        println!(
+            "{} of {} routed to the intended asset ({:.0}%)\n",
+            report.right,
+            report.total,
+            report.accuracy * 100.0
+        );
+        for entry in report.results.iter().filter(|r| !r.ok) {
+            println!("  ✗ {}", entry.prompt);
+            println!(
+                "      expected {}, got {}",
+                entry.expected,
+                entry.chosen.as_deref().unwrap_or("nothing")
+            );
+        }
+        if !report.confusions.is_empty() {
+            println!("\nwhere descriptions pull the wrong way:");
+            for pair in &report.confusions {
+                println!("  {}×  {}", pair.count, pair.pair);
+            }
+        }
+        if report.right == report.total && report.total > 0 {
+            println!("every case routes to its asset");
+        }
+    }
+
+    if let Some(min_acc) = args.min
+        && report.accuracy < min_acc
+    {
+        eprintln!(
+            "\nbelow --min: {:.0}% < {:.0}%",
+            report.accuracy * 100.0,
+            min_acc * 100.0
+        );
+        return Err(CliError::Silent(1));
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct EvalListJson {
+    tasks: Vec<perac_core::EvalTask>,
+    problems: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct EvalCheckJson {
+    ok: bool,
+    tasks: usize,
+    problems: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct EvalOverrideJson {
+    #[serde(rename = "resultFile")]
+    result_file: String,
+    verdict: EvalVerdict,
+    note: Option<String>,
+}
+
+fn run_eval(explicit_ws: Option<&Path>, json: bool, args: EvalArgs) -> Result<(), CliError> {
+    let sub = args.command.unwrap_or(EvalSubcommand::List);
+
+    match sub {
+        EvalSubcommand::List => {
+            let ws = open_workspace(explicit_ws)?;
+            let set = evals::load_tasks(&ws);
+            let has_problems = !set.problems.is_empty();
+            if json {
+                for p in &set.problems {
+                    eprintln!("✗ {p}");
+                }
+                emit_json(&EvalListJson {
+                    tasks: set.tasks,
+                    problems: set.problems,
+                })?;
+                return if has_problems {
+                    Err(CliError::Silent(1))
+                } else {
+                    Ok(())
+                };
+            }
+            for p in &set.problems {
+                eprintln!("✗ {p}");
+            }
+            if set.tasks.is_empty() {
+                println!("no eval tasks yet — add evals/tasks/<name>.md");
+            } else {
+                for task in &set.tasks {
+                    println!("{:<28} {:<24} runs {}", task.name, task.asset, task.repeats);
+                }
+            }
+            if has_problems {
+                Err(CliError::Silent(1))
+            } else {
+                Ok(())
+            }
+        }
+        EvalSubcommand::Check => {
+            let ws = open_workspace(explicit_ws)?;
+            let set = evals::load_tasks(&ws);
+            let mut problems = set.problems;
+            let report = checks::run(&ws);
+            for finding in report.details {
+                if finding.rule == "eval evidence" && finding.severity == Severity::Problem {
+                    problems.push(finding.message);
+                }
+            }
+            let ok = problems.is_empty();
+            if json {
+                emit_json(&EvalCheckJson {
+                    ok,
+                    tasks: set.tasks.len(),
+                    problems,
+                })?;
+                return if ok { Ok(()) } else { Err(CliError::Silent(1)) };
+            }
+            if ok {
+                println!("✓ {} eval task(s) valid", set.tasks.len());
+                Ok(())
+            } else {
+                for p in &problems {
+                    eprintln!("✗ {p}");
+                }
+                Err(CliError::Silent(1))
+            }
+        }
+        EvalSubcommand::Run {
+            task,
+            model,
+            judge,
+            ollama_url,
+            timeout,
+        } => {
+            if timeout == 0 {
+                return Err(CliError::Usage(
+                    "--timeout must be a positive number of seconds".to_string(),
+                ));
+            }
+            if model.trim().is_empty() {
+                return Err(CliError::Usage("--model cannot be empty".to_string()));
+            }
+            let ws = open_workspace(explicit_ws)?;
+            let provider = OllamaProvider::new(ollama_url);
+            let res = evals::run_and_judge(
+                &ws,
+                &task,
+                &provider,
+                &EvalRunOptions {
+                    model,
+                    judge_model: judge,
+                    timeout_secs: timeout,
+                    date_override: None,
+                },
+            )?;
+            if json {
+                emit_json(&res)?;
+            } else {
+                println!(
+                    "✓ {} ({}) — verdict: {} (judge: {})",
+                    res.task, res.asset, res.judge.verdict, res.judge_model
+                );
+                println!("result saved: {}", res.result_file);
+                if !res.judge.summary.is_empty() {
+                    println!("summary: {}", res.judge.summary);
+                }
+            }
+            Ok(())
+        }
+        EvalSubcommand::Override {
+            result,
+            verdict,
+            note,
+        } => {
+            let ws = open_workspace(explicit_ws)?;
+            let resolved_rel = if !result.contains('/')
+                && !result.contains('\\')
+                && ws
+                    .confine(&format!("evals/results/{result}"))
+                    .is_ok_and(|p| p.is_file())
+            {
+                format!("evals/results/{result}")
+            } else {
+                result
+            };
+            let verdict_val: EvalVerdict = verdict.into();
+            let updated_abs =
+                evals::override_verdict(&ws, &resolved_rel, verdict_val, note.as_deref())?;
+            let result_file = ws.rel(&updated_abs);
+            if json {
+                emit_json(&EvalOverrideJson {
+                    result_file,
+                    verdict: verdict_val,
+                    note,
+                })?;
+            } else {
+                println!("✓ updated {result_file} (verdict: {verdict_val})");
+            }
+            Ok(())
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct UsageDefaultJson<'a> {
+    #[serde(rename = "scannedFiles")]
+    scanned_files: usize,
+    #[serde(rename = "scannedLines")]
+    scanned_lines: usize,
+    #[serde(rename = "unsupportedSources")]
+    unsupported_sources: &'a [String],
+    usage: &'a [perac_core::UsageRow],
+}
+
+#[derive(Serialize)]
+struct UsageUnusedJson<'a> {
+    #[serde(rename = "scannedFiles")]
+    scanned_files: usize,
+    #[serde(rename = "scannedLines")]
+    scanned_lines: usize,
+    #[serde(rename = "staleDays")]
+    stale_days: u64,
+    #[serde(rename = "unsupportedSources")]
+    unsupported_sources: &'a [String],
+    unused: &'a [usage::UnusedAsset],
+}
+
+#[derive(Serialize)]
+struct UsageDeprecatedJson<'a> {
+    #[serde(rename = "scannedFiles")]
+    scanned_files: usize,
+    #[serde(rename = "scannedLines")]
+    scanned_lines: usize,
+    #[serde(rename = "unsupportedSources")]
+    unsupported_sources: &'a [String],
+    deprecated: &'a [usage::DeprecatedUsage],
+}
+
+fn run_usage(explicit_ws: Option<&Path>, json: bool, args: UsageArgs) -> Result<(), CliError> {
+    let stale_days =
+        text::parse_duration_days(&args.stale).map_err(|e| CliError::Usage(e.to_string()))?;
+    if stale_days > 0 && !args.unused && !args.strict {
+        return Err(CliError::Usage(
+            "--stale narrows --unused — add --unused (or --strict) for the listing".to_string(),
+        ));
+    }
+
+    let ws = open_workspace(explicit_ws)?;
+    let source: UsageSource = args.source.into();
+    let scan = usage::scan(
+        &ws,
+        &UsageOptions {
+            days: args.days,
+            source,
+            roots: BTreeMap::new(),
+            now_ms: None,
+        },
+    );
+
+    if args.deprecated {
+        let deprecated = usage::deprecated_usage(&ws, &scan);
+        if json {
+            emit_json(&UsageDeprecatedJson {
+                scanned_files: scan.files,
+                scanned_lines: scan.lines,
+                unsupported_sources: &scan.unsupported_sources,
+                deprecated: &deprecated,
+            })?;
+            return Ok(());
+        }
+        println!(
+            "scanned {} transcript file(s) from {source}, {} line(s)\n",
+            scan.files, scan.lines
+        );
+        if deprecated.is_empty() {
+            println!("no asset is marked deprecated in INDEX.md");
+        } else {
+            for item in &deprecated {
+                let last = item.last.as_deref().unwrap_or("never mentioned");
+                println!("  {:<32} {:>5} hit(s)  {}", item.asset, item.hits, last);
+            }
+        }
+        return Ok(());
+    }
+
+    let unused_only = args.unused || args.strict;
+    if unused_only {
+        let candidates = usage::unused_assets(&ws, &scan, stale_days, None);
+        let active_count = candidates
+            .iter()
+            .filter(|c| c.status == Status::Active)
+            .count();
+
+        if json {
+            emit_json(&UsageUnusedJson {
+                scanned_files: scan.files,
+                scanned_lines: scan.lines,
+                stale_days,
+                unsupported_sources: &scan.unsupported_sources,
+                unused: &candidates,
+            })?;
+            if args.strict && active_count > 0 {
+                eprintln!("--strict: {active_count} active asset(s) with no recorded use");
+                return Err(CliError::Silent(1));
+            }
+            return Ok(());
+        }
+
+        println!(
+            "scanned {} transcript file(s) from {source}, {} line(s)\n",
+            scan.files, scan.lines
+        );
+        if candidates.is_empty() {
+            println!("every asset has a recorded use");
+        } else {
+            println!("{} asset(s) with no recorded use:\n", candidates.len());
+            for item in &candidates {
+                let last = item
+                    .last
+                    .as_deref()
+                    .map(|d| format!("last used {d}"))
+                    .unwrap_or_else(|| "never".to_string());
+                println!(
+                    "  {:<32} {:<10} {:<22} {}",
+                    item.asset, item.status, last, item.harnesses
+                );
+            }
+        }
+        if !scan.unsupported_sources.is_empty() {
+            println!(
+                "\nnote: transcript logs unsupported for: {}",
+                scan.unsupported_sources.join(", ")
+            );
+        }
+        if args.strict && active_count > 0 {
+            eprintln!("\n--strict: {active_count} active asset(s) with no recorded use");
+            return Err(CliError::Silent(1));
+        }
+        return Ok(());
+    }
+
+    if json {
+        emit_json(&UsageDefaultJson {
+            scanned_files: scan.files,
+            scanned_lines: scan.lines,
+            unsupported_sources: &scan.unsupported_sources,
+            usage: &scan.rows,
+        })?;
+        return Ok(());
+    }
+
+    if scan.files == 0 {
+        println!("no transcripts found for {source}");
+    } else {
+        println!(
+            "scanned {} transcript file(s) from {source}, {} line(s)\n",
+            scan.files, scan.lines
+        );
+        if scan.rows.is_empty() {
+            println!("no skill or agent was loaded in these transcripts");
+        } else {
+            for row in &scan.rows {
+                println!("  {:<7} {:<32} {:>5}", row.asset_type, row.name, row.count);
+            }
+        }
+    }
+    if !scan.unsupported_sources.is_empty() {
+        println!(
+            "\nnote: transcript logs unsupported for: {}",
+            scan.unsupported_sources.join(", ")
+        );
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct PruneJson<'a> {
+    apply: bool,
+    #[serde(rename = "scannedFiles")]
+    scanned_files: usize,
+    #[serde(rename = "staleDays")]
+    stale_days: u64,
+    #[serde(rename = "unsupportedSources")]
+    unsupported_sources: &'a [String],
+    cards: &'a [perac_core::PruneCard],
+    applied: &'a [String],
+}
+
+fn run_prune(explicit_ws: Option<&Path>, json: bool, args: PruneArgs) -> Result<(), CliError> {
+    let stale_days =
+        text::parse_duration_days(&args.stale).map_err(|e| CliError::Usage(e.to_string()))?;
+    let ws = open_workspace(explicit_ws)?;
+    let source: UsageSource = args.source.into();
+    let scan = usage::scan(
+        &ws,
+        &UsageOptions {
+            days: args.days,
+            source,
+            roots: BTreeMap::new(),
+            now_ms: None,
+        },
+    );
+
+    if scan.files == 0 && args.apply {
+        return Err(CliError::Runtime(
+            "no transcripts found — refusing to apply prune without transcript evidence"
+                .to_string(),
+        ));
+    }
+
+    let cards = prune::scorecard(&ws, &scan, stale_days, None);
+    let applied = if args.apply {
+        prune::apply(&ws, &cards)?
+    } else {
+        Vec::new()
+    };
+
+    if json {
+        emit_json(&PruneJson {
+            apply: args.apply,
+            scanned_files: scan.files,
+            stale_days,
+            unsupported_sources: &scan.unsupported_sources,
+            cards: &cards,
+            applied: &applied,
+        })?;
+        return Ok(());
+    }
+
+    println!(
+        "scored {} asset(s) from {} transcript(s){}",
+        cards.len(),
+        scan.files,
+        if stale_days > 0 {
+            format!(" (stale threshold: {stale_days} day(s))")
+        } else {
+            String::new()
+        }
+    );
+    if scan.files == 0 {
+        eprintln!("! no transcripts found — showing dry-run scorecard without transcript evidence");
+    }
+    for card in &cards {
+        let last = card.last.as_deref().unwrap_or("—");
+        println!(
+            "  {:?}  {:<30} {:>4} hit(s)  last {}",
+            card.verdict, card.path, card.hits, last
+        );
+        println!("           {}", card.reason);
+    }
+    if args.apply {
+        if applied.is_empty() {
+            println!("\nnothing to update in INDEX.md");
+        } else {
+            println!("\nINDEX.md deprecated: {}", applied.join(", "));
+        }
+    } else {
+        println!("\ndry run — re-run with --apply to mark deprecate verdicts in INDEX.md.");
+    }
+    Ok(())
+}
+
+fn run_mcp(explicit_ws: Option<&Path>) -> Result<(), CliError> {
+    let ws = open_workspace(explicit_ws)?;
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    mcp::serve_stdio(&ws, stdin.lock(), stdout.lock())?;
+    Ok(())
+}

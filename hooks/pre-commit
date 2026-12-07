@@ -1,7 +1,0 @@
-#!/bin/sh
-# Run the workspace check before a commit. Install once per clone:
-#
-#   node bin/perac init        (or: git config core.hooksPath hooks)
-#
-# --quiet prints only on failure, so a healthy tree makes no noise at commit time.
-exec node scripts/check.mjs --quiet

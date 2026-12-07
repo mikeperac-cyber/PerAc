@@ -438,3 +438,64 @@ fn usage_source_parsing_mtime_skip_override_and_timestamps() {
     assert_eq!(skipped.lines, 0);
     assert!(skipped.rows.is_empty());
 }
+
+#[test]
+fn usage_unused_and_deprecated_summaries_report_stale_and_retired_assets() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let ws_root = root.join("workspace");
+    fs::create_dir_all(&ws_root).unwrap();
+
+    write_skill(&ws_root, "fresh");
+    write_skill(&ws_root, "stale");
+    write_skill(&ws_root, "retired");
+    fs::write(
+        ws_root.join("INDEX.md"),
+        "| Type | Name | Path | What it's for | Harnesses | Status |\n\
+         | --- | --- | --- | --- | --- | --- |\n\
+         | skill | fresh | skills/fresh | Use when fresh. | claude | active |\n\
+         | skill | stale | skills/stale | Use when stale. | — | active |\n\
+         | skill | retired | skills/retired | Use when retired. | — | deprecated |\n",
+    )
+    .unwrap();
+
+    let claude_root = root.join("claude");
+    fs::create_dir_all(&claude_root).unwrap();
+    fs::write(
+        claude_root.join("session.jsonl"),
+        [
+            r#"{"timestamp":"2026-12-06T10:00:00Z","type":"tool_use","input":{"skill":"fresh"}}"#,
+            r#"{"timestamp":"2026-01-01T10:00:00Z","type":"tool_use","input":{"skill":"stale"}}"#,
+            r#"{"timestamp":"2026-12-06T10:00:00Z","type":"tool_use","input":{"skill":"retired"}}"#,
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+
+    let ws = Workspace::open(ws_root).unwrap();
+    let mut roots = BTreeMap::new();
+    roots.insert(HarnessKind::Claude, claude_root);
+    let now_ms = ts_ms("2026-12-07T12:00:00Z");
+    let scan = usage::scan(
+        &ws,
+        &UsageOptions {
+            days: 0,
+            source: UsageSource::Claude,
+            roots,
+            now_ms: Some(now_ms),
+        },
+    );
+
+    let unused_all = usage::unused_assets(&ws, &scan, 0, Some(now_ms));
+    assert!(unused_all.is_empty());
+
+    let unused_stale = usage::unused_assets(&ws, &scan, 30, Some(now_ms));
+    assert_eq!(unused_stale.len(), 1);
+    assert_eq!(unused_stale[0].name, "stale");
+    assert_eq!(unused_stale[0].hits, 1);
+
+    let deprecated = usage::deprecated_usage(&ws, &scan);
+    assert_eq!(deprecated.len(), 1);
+    assert_eq!(deprecated[0].asset, "skills/retired");
+    assert_eq!(deprecated[0].hits, 1);
+}
