@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use perac_core::audit;
 use perac_core::budget::{self, Collision, ProfileBudget};
 use perac_core::checks::{self, CheckReport};
 use perac_core::doctor::{self, DoctorOptions, DoctorReport};
@@ -252,6 +253,7 @@ pub fn get_overview_core(state: &AppState) -> Result<OverviewDto, String> {
     let active_assets = active.len();
     let profile_budgets = budget::by_profile(&ws, &all_items);
     let collisions = budget::collisions(&active, COLLISION_THRESHOLD);
+    let audit = audit::scan_workspace(&ws).map_err(map_err)?;
     let guide = guide::diagnose_with_snapshot(
         &ws,
         &GuideOptions {
@@ -262,6 +264,7 @@ pub fn get_overview_core(state: &AppState) -> Result<OverviewDto, String> {
         },
         &checks,
         &doctor,
+        &audit,
         &active,
         &collisions,
     );
@@ -588,8 +591,14 @@ pub fn resolve_editor_path_core(state: &AppState, rel_path: &str) -> Result<Path
         let candidates: &[&str] = match parts.as_slice() {
             ["skills", _] => &["SKILL.md"],
             ["plugins", _] => &["plugin.json"],
-            ["mcp", _] => &["package.json", "Cargo.toml"],
-            _ => &["SKILL.md", "plugin.json", "package.json", "Cargo.toml"],
+            ["mcp", _] => &["mcp.json", "package.json", "Cargo.toml"],
+            _ => &[
+                "SKILL.md",
+                "plugin.json",
+                "mcp.json",
+                "package.json",
+                "Cargo.toml",
+            ],
         };
         for entry in candidates {
             let entry_rel = format!("{norm_rel}/{entry}");
@@ -942,7 +951,7 @@ pub fn apply_prune_with_roots(
     prune::apply_checked(&ws, &scan, &cards).map_err(map_err)
 }
 
-/// Computes the 5-pillar Workspace Health Score and prioritized action plan.
+/// Computes the 6-pillar Workspace Health Score and prioritized action plan.
 pub fn get_guide_core(state: &AppState, include_usage: bool) -> Result<GuideReport, String> {
     let settings = state.settings();
     let ws = Workspace::open(settings.workspace_path).map_err(map_err)?;

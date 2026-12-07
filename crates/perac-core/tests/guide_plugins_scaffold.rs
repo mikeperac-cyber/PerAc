@@ -724,6 +724,7 @@ fn guide_diagnose_scores_healthy_vs_broken_workspace_and_emits_prioritized_actio
                 name: "perac".to_string(),
                 command: "perac".to_string(),
                 args: vec!["mcp".to_string()],
+                env: BTreeMap::new(),
             }],
             apply: true,
             ..Default::default()
@@ -752,9 +753,19 @@ fn guide_diagnose_scores_healthy_vs_broken_workspace_and_emits_prioritized_actio
     )
     .unwrap();
 
-    assert_eq!(healthy_report.pillars.len(), 5);
+    assert_eq!(healthy_report.pillars.len(), 6);
     let pillar_sum: u8 = healthy_report.pillars.iter().map(|p| p.score).sum();
     assert_eq!(healthy_report.health_score, pillar_sum);
+    assert_eq!(
+        healthy_report
+            .pillars
+            .iter()
+            .map(|p| p.max_score)
+            .sum::<u8>(),
+        100
+    );
+    assert_eq!(healthy_report.trust_score, 100);
+    assert_eq!(healthy_report.audit_findings, 0);
     assert!(
         healthy_report.health_score >= 90,
         "expected healthy workspace >= 90, got {} ({:?})",
@@ -765,7 +776,7 @@ fn guide_diagnose_scores_healthy_vs_broken_workspace_and_emits_prioritized_actio
     assert_eq!(healthy_report.routing_accuracy, Some(1.0));
     assert_eq!(healthy_report.active_assets, 1);
 
-    // Without usage scanning, Utilization must report full 15 with "transcripts not scanned"
+    // Without usage scanning, Utilization must report full 10 with "transcripts not scanned"
     let no_usage_report = guide::diagnose(
         &healthy_ws,
         &GuideOptions {
@@ -780,7 +791,8 @@ fn guide_diagnose_scores_healthy_vs_broken_workspace_and_emits_prioritized_actio
         .iter()
         .find(|p| p.pillar == "Utilization")
         .unwrap();
-    assert_eq!(util.score, 15);
+    assert_eq!(util.score, 10);
+    assert_eq!(util.max_score, 10);
     assert_eq!(util.summary, "transcripts not scanned");
 
     // 2. Broken workspace (check failures, dangling harness link, collision, uncovered eval, unused asset)

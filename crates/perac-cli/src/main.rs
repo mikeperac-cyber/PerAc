@@ -613,6 +613,7 @@ fn perac_mcp_spec(explicit_workspace: Option<&Path>, ws: &Workspace) -> McpServe
         name: "perac".to_string(),
         command,
         args,
+        env: BTreeMap::new(),
     }
 }
 

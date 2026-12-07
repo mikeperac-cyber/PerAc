@@ -8,8 +8,8 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    AssetType, BudgetItem, Catalog, Collision, IndexTable, PeracError, Status, Workspace, budget,
-    checks,
+    AssetType, BudgetItem, Catalog, Collision, IndexTable, PeracError, Status, Workspace, audit,
+    budget, checks,
     guide::{self, GuideOptions},
     text,
 };
@@ -56,7 +56,7 @@ struct CommitEntry {
 
 /// Serves newline-delimited JSON-RPC 2.0 MCP requests over `reader` and `writer` until EOF.
 ///
-/// Only the 7 read-only PerAc catalogue and guidance tools are exposed. Every response line is
+/// Only the 8 read-only PerAc catalogue, audit, and guidance tools are exposed. Every response line is
 /// flushed immediately so live stdio clients never deadlock.
 pub fn serve_stdio<R: BufRead, W: Write>(
     ws: &Workspace,
@@ -170,6 +170,7 @@ fn handle_tools_call(ws: &Workspace, req_id: Value, params: Option<&Value>) -> V
         "asset_budget" => call_asset_budget(ws, args),
         "asset_changelog" => call_asset_changelog(ws, args),
         "check_workspace" => call_check_workspace(ws),
+        "audit_workspace" => call_audit_workspace(ws),
         "guide_workspace" => call_guide_workspace(ws, args),
         "recommend_workflow" => call_recommend_workflow(ws, args),
         _ => tool_raw_error(format!("unknown tool: {name}")),
@@ -280,14 +281,17 @@ fn resolve_readable_asset_path(
                 }
             }
             "mcp" => {
+                let mcp_json = format!("mcp/{}/mcp.json", parts[1]);
                 let pkg = format!("mcp/{}/package.json", parts[1]);
                 let cargo = format!("mcp/{}/Cargo.toml", parts[1]);
-                if ws.confine(&pkg).is_ok_and(|p| p.is_file()) {
+                if ws.confine(&mcp_json).is_ok_and(|p| p.is_file()) {
+                    mcp_json
+                } else if ws.confine(&pkg).is_ok_and(|p| p.is_file()) {
                     pkg
                 } else if ws.confine(&cargo).is_ok_and(|p| p.is_file()) {
                     cargo
                 } else {
-                    pkg
+                    mcp_json
                 }
             }
             "plugins" => format!("plugins/{}/plugin.json", parts[1]),
@@ -525,6 +529,17 @@ fn call_check_workspace(ws: &Workspace) -> Value {
     }
 }
 
+fn call_audit_workspace(ws: &Workspace) -> Value {
+    let report = match audit::scan_workspace(ws) {
+        Ok(report) => report,
+        Err(err) => return tool_error(err),
+    };
+    match serde_json::to_string_pretty(&report) {
+        Ok(body) => tool_ok(body),
+        Err(err) => tool_error(err),
+    }
+}
+
 fn call_guide_workspace(ws: &Workspace, args: &Map<String, Value>) -> Value {
     let budget_limit = match args.get("budgetLimit") {
         None | Some(Value::Null) => None,
@@ -714,8 +729,17 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "audit_workspace",
+            "description": "Run the static zero-LLM security auditor across skills, agents, plugins, MCP manifests, and scripts, returning Trust Score, grade, and findings as JSON.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "guide_workspace",
-            "description": "Compute the 0-100 workspace health score across Hygiene, Wiring, Budget & Routing, Eval Proof, and Utilization, plus prioritized next actions.",
+            "description": "Compute the 0-100 workspace health score across Hygiene, Wiring, Budget & Routing, Security, Eval Proof, and Utilization, plus prioritized next actions.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

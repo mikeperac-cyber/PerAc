@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -73,6 +74,8 @@ pub struct McpServerSpec {
     pub name: String,
     pub command: String,
     pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
 }
 
 /// Result of registering (or planning to register) an MCP server in a harness config.
@@ -699,10 +702,15 @@ fn register_json_mcp(
         ))
     })?;
 
-    let entry = serde_json::json!({
+    let mut entry = serde_json::json!({
         "command": spec.command,
         "args": spec.args,
     });
+    if !spec.env.is_empty()
+        && let Some(entry_obj) = entry.as_object_mut()
+    {
+        entry_obj.insert("env".to_string(), serde_json::to_value(&spec.env)?);
+    }
     let existed_entry = servers.contains_key(&spec.name);
     if servers.get(&spec.name) == Some(&entry) {
         return Ok(McpRegistrationStatus {
@@ -849,6 +857,13 @@ fn register_toml_mcp(
                 .collect(),
         ),
     );
+    if !spec.env.is_empty() {
+        let mut env_table = toml::Table::new();
+        for (k, v) in &spec.env {
+            env_table.insert(k.clone(), toml::Value::String(v.clone()));
+        }
+        entry.insert("env".to_string(), toml::Value::Table(env_table));
+    }
     let entry_val = toml::Value::Table(entry);
 
     let existed_entry = servers.contains_key(&spec.name);

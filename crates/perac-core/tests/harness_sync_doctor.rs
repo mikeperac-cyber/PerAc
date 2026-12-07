@@ -96,6 +96,7 @@ fn dry_run_sync_never_mutates_harness_directory() {
                 name: "perac".to_string(),
                 command: "perac".to_string(),
                 args: vec!["mcp".to_string()],
+                env: BTreeMap::new(),
             }],
             force: false,
             apply: false,
@@ -155,6 +156,7 @@ fn sync_and_doctor_work_across_claude_codex_cursor_and_gemini() {
                 name: "perac".to_string(),
                 command: "perac".to_string(),
                 args: vec!["mcp".to_string()],
+                env: BTreeMap::new(),
             }],
             force: false,
             apply: true,
@@ -355,6 +357,7 @@ fn sync_and_doctor_work_across_claude_codex_cursor_and_gemini() {
             "demo".to_string(),
             "mcp".to_string(),
         ],
+        env: BTreeMap::new(),
     };
     for kind in HarnessKind::ALL {
         let adapter = harness::adapter(kind);

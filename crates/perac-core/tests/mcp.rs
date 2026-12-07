@@ -27,7 +27,7 @@ fn run_session(ws: &Workspace, requests: &[String]) -> Vec<Value> {
 }
 
 #[test]
-fn mcp_handshake_lists_seven_readonly_tools_and_enforces_path_confinement() {
+fn mcp_handshake_lists_eight_readonly_tools_and_enforces_path_confinement() {
     let ws = starter_workspace();
     let requests = vec![
         json!({
@@ -102,11 +102,21 @@ fn mcp_handshake_lists_seven_readonly_tools_and_enforces_path_confinement() {
             }
         })
         .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "audit_workspace",
+                "arguments": {}
+            }
+        })
+        .to_string(),
     ];
 
     let responses = run_session(&ws, &requests);
-    // `notifications/initialized` must emit no response, so 8 lines -> 7 responses.
-    assert_eq!(responses.len(), 7);
+    // `notifications/initialized` must emit no response, so 9 lines -> 8 responses.
+    assert_eq!(responses.len(), 8);
 
     // 1. initialize
     assert_eq!(responses[0]["id"], json!(1));
@@ -121,13 +131,14 @@ fn mcp_handshake_lists_seven_readonly_tools_and_enforces_path_confinement() {
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools should be an array");
-    assert_eq!(tools.len(), 7);
+    assert_eq!(tools.len(), 8);
     let expected_names = [
         "find_asset",
         "read_asset",
         "asset_budget",
         "asset_changelog",
         "check_workspace",
+        "audit_workspace",
         "guide_workspace",
         "recommend_workflow",
     ];
@@ -196,6 +207,17 @@ fn mcp_handshake_lists_seven_readonly_tools_and_enforces_path_confinement() {
     assert!(err_text.starts_with("error:"));
     assert!(!err_text.contains("[package]"));
     assert!(!err_text.contains("[workspace]"));
+
+    // 8. audit_workspace on starter
+    assert_eq!(responses[7]["id"], json!(8));
+    assert_ne!(responses[7]["result"]["isError"], json!(true));
+    let audit_text = responses[7]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("audit_workspace text");
+    let audit_json: Value = serde_json::from_str(audit_text).expect("audit_workspace JSON");
+    assert!(audit_json["trust_score"].as_u64().unwrap_or(0) >= 90);
+    assert_eq!(audit_json["grade"], json!("A"));
+    assert!(audit_json["findings"].is_array());
 }
 
 #[test]
@@ -507,8 +529,8 @@ fn mcp_guide_workspace_and_recommend_workflow_return_guidance_and_validate_args(
     assert!(!guide_json["grade"].as_str().unwrap_or("").trim().is_empty());
     assert_eq!(
         guide_json["pillars"].as_array().map(Vec::len),
-        Some(5),
-        "expected 5 health pillars"
+        Some(6),
+        "expected 6 health pillars"
     );
     assert!(guide_json["actions"].is_array());
     assert!(guide_json["active_assets"].as_u64().unwrap_or(0) > 0);

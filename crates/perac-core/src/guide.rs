@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::audit::{self, AuditReport, AuditSeverity};
 use crate::doctor::{self, DoctorOptions, HarnessHealth};
 use crate::evals::{self, EvalResultSummary, EvalTask};
 use crate::harness::HarnessKind;
@@ -35,6 +36,7 @@ pub enum ActionPriority {
 #[serde(rename_all = "kebab-case")]
 pub enum GuidedActionKind {
     FixCheck,
+    FixSecurity,
     RepairHarnesses,
     SyncHarnesses,
     ResolveCollision,
@@ -74,6 +76,8 @@ pub struct GuidedAction {
 pub struct GuideReport {
     pub health_score: u8,
     pub grade: String,
+    pub trust_score: u8,
+    pub audit_findings: usize,
     pub pillars: Vec<PillarScore>,
     pub actions: Vec<GuidedAction>,
     pub routing_accuracy: Option<f64>,
@@ -136,6 +140,7 @@ pub fn diagnose(ws: &Workspace, opts: &GuideOptions) -> Result<GuideReport, Pera
         },
     )?;
 
+    let audit_report = audit::scan_workspace(ws)?;
     let all_items = crate::budget::measure(ws);
     let active_items = crate::budget::carried(&all_items);
     let collisions = crate::budget::collisions(&active_items, COLLISION_THRESHOLD);
@@ -145,18 +150,20 @@ pub fn diagnose(ws: &Workspace, opts: &GuideOptions) -> Result<GuideReport, Pera
         opts,
         &check_report,
         &doctor_report,
+        &audit_report,
         &active_items,
         &collisions,
     ))
 }
 
 /// Synthesizes a 0–100 Workspace Health Score and prioritized action plan from precomputed
-/// check, doctor, budget, and collision snapshots without re-scanning the workspace.
+/// check, doctor, audit, budget, and collision snapshots without re-scanning the workspace.
 pub fn diagnose_with_snapshot(
     ws: &Workspace,
     opts: &GuideOptions,
     check_report: &CheckReport,
     doctor_report: &DoctorReport,
+    audit_report: &AuditReport,
     active_items: &[BudgetItem],
     collisions: &[Collision],
 ) -> GuideReport {
@@ -192,6 +199,7 @@ pub fn diagnose_with_snapshot(
         active_assets,
         &mut actions,
     );
+    let security_pillar = score_security(audit_report, &mut actions);
     let eval_pillar = score_eval_proof(
         ws,
         active_items,
@@ -206,9 +214,13 @@ pub fn diagnose_with_snapshot(
         hygiene_pillar,
         wiring_pillar,
         budget_routing_pillar,
+        security_pillar,
         eval_pillar,
         utilization_pillar,
     ];
+
+    let trust_score = audit_report.trust_score;
+    let audit_findings = audit_report.findings.iter().filter(|f| !f.waived).count();
 
     let health_score: u8 = pillars.iter().map(|p| p.score).sum();
     let grade = match health_score {
@@ -228,6 +240,8 @@ pub fn diagnose_with_snapshot(
     GuideReport {
         health_score,
         grade,
+        trust_score,
+        audit_findings,
         pillars,
         actions,
         routing_accuracy,
@@ -339,8 +353,8 @@ fn score_hygiene(
 ) -> PillarScore {
     let problems = check_report.problems.len();
     let warnings = check_report.warnings.len();
-    let deduction = (problems * 5).min(25) + warnings.min(5);
-    let score = 25usize.saturating_sub(deduction) as u8;
+    let deduction = (problems * 4).min(20) + warnings.min(4);
+    let score = 20usize.saturating_sub(deduction) as u8;
 
     if !check_report.ok {
         let first_problem = check_report
@@ -394,7 +408,7 @@ fn score_hygiene(
     PillarScore {
         pillar: "Hygiene".to_string(),
         score,
-        max_score: 25,
+        max_score: 20,
         summary,
     }
 }
@@ -416,8 +430,8 @@ fn score_wiring(per_harness: &[HarnessHealth], actions: &mut Vec<GuidedAction>) 
         });
         return PillarScore {
             pillar: "Wiring".to_string(),
-            score: 25,
-            max_score: 25,
+            score: 20,
+            max_score: 20,
             summary: "no harnesses present yet".to_string(),
         };
     }
@@ -439,9 +453,9 @@ fn score_wiring(per_harness: &[HarnessHealth], actions: &mut Vec<GuidedAction>) 
     }
 
     let deduction =
-        (dangling * 5 + drifted * 5 + missing * 2 + foreign * 2 + orphan + undrifted_copies)
-            .min(25);
-    let score = 25usize.saturating_sub(deduction) as u8;
+        (dangling * 4 + drifted * 4 + missing * 2 + foreign * 2 + orphan + undrifted_copies)
+            .min(20);
+    let score = 20usize.saturating_sub(deduction) as u8;
 
     if dangling > 0 || drifted > 0 {
         let auto_fixable = dangling > 0;
@@ -509,8 +523,89 @@ fn score_wiring(per_harness: &[HarnessHealth], actions: &mut Vec<GuidedAction>) 
     PillarScore {
         pillar: "Wiring".to_string(),
         score,
-        max_score: 25,
+        max_score: 20,
         summary,
+    }
+}
+
+fn score_security(audit_report: &AuditReport, actions: &mut Vec<GuidedAction>) -> PillarScore {
+    let score = (((audit_report.trust_score as f64 / 100.0) * 15.0).round() as u8).min(15);
+    let active_findings: Vec<_> = audit_report.findings.iter().filter(|f| !f.waived).collect();
+
+    let mut crit_count = 0usize;
+    let mut high_count = 0usize;
+    let mut emitted = 0usize;
+    for finding in &active_findings {
+        match finding.severity {
+            AuditSeverity::Critical => crit_count += 1,
+            AuditSeverity::High => high_count += 1,
+            AuditSeverity::Medium | AuditSeverity::Low => continue,
+        }
+        if emitted < 5 {
+            let priority = match finding.severity {
+                AuditSeverity::Critical => ActionPriority::Critical,
+                AuditSeverity::High => ActionPriority::High,
+                _ => continue,
+            };
+            actions.push(GuidedAction {
+                id: format!(
+                    "fix-security:{}:{}:{}",
+                    finding.rule_id,
+                    finding.path,
+                    finding.line.unwrap_or(0)
+                ),
+                priority,
+                pillar: "Security".to_string(),
+                kind: GuidedActionKind::FixSecurity,
+                title: format!("Fix {} in {}", finding.rule_id, finding.path),
+                reason: finding.message.clone(),
+                target_asset: extract_asset_root(&finding.path),
+                cli_command: "perac audit".to_string(),
+                auto_fixable: false,
+            });
+            emitted += 1;
+        }
+    }
+
+    let summary = if active_findings.is_empty() {
+        if audit_report.waived_count > 0 {
+            format!(
+                "trust score {}/100 ({}) — {} waived finding(s)",
+                audit_report.trust_score, audit_report.grade, audit_report.waived_count
+            )
+        } else {
+            format!(
+                "trust score {}/100 ({}) — no findings",
+                audit_report.trust_score, audit_report.grade
+            )
+        }
+    } else {
+        format!(
+            "trust score {}/100 ({}) — {} finding(s) ({} critical, {} high)",
+            audit_report.trust_score,
+            audit_report.grade,
+            active_findings.len(),
+            crit_count,
+            high_count
+        )
+    };
+
+    PillarScore {
+        pillar: "Security".to_string(),
+        score,
+        max_score: 15,
+        summary,
+    }
+}
+
+fn extract_asset_root(rel_path: &str) -> Option<String> {
+    let parts: Vec<&str> = rel_path.split('/').filter(|s| !s.is_empty()).collect();
+    match parts.as_slice() {
+        ["skills", name, ..] => Some(format!("skills/{name}")),
+        ["agents", file, ..] => Some(format!("agents/{file}")),
+        ["plugins", name, ..] => Some(format!("plugins/{name}")),
+        ["mcp", name, ..] => Some(format!("mcp/{name}")),
+        _ => Some(rel_path.to_string()),
     }
 }
 
@@ -797,8 +892,8 @@ fn score_utilization(
     if !opts.include_usage {
         return PillarScore {
             pillar: "Utilization".to_string(),
-            score: 15,
-            max_score: 15,
+            score: 10,
+            max_score: 10,
             summary: "transcripts not scanned".to_string(),
         };
     }
@@ -815,8 +910,8 @@ fn score_utilization(
     if scan.files == 0 {
         return PillarScore {
             pillar: "Utilization".to_string(),
-            score: 15,
-            max_score: 15,
+            score: 10,
+            max_score: 10,
             summary: "transcripts not scanned".to_string(),
         };
     }
@@ -832,11 +927,11 @@ fn score_utilization(
         .collect();
 
     let deduction = if active_cards > 0 {
-        ((deprecate_cards.len() as f64 / active_cards as f64) * 15.0).round() as u8
+        ((deprecate_cards.len() as f64 / active_cards as f64) * 10.0).round() as u8
     } else {
         0
     };
-    let score = 15u8.saturating_sub(deduction);
+    let score = 10u8.saturating_sub(deduction);
 
     for card in deprecate_cards.iter().take(5) {
         actions.push(GuidedAction {
@@ -864,7 +959,7 @@ fn score_utilization(
     PillarScore {
         pillar: "Utilization".to_string(),
         score,
-        max_score: 15,
+        max_score: 10,
         summary,
     }
 }

@@ -8,6 +8,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use walkdir::{DirEntry, WalkDir};
 
+use crate::catalog::parse_mcp_manifest_value;
 use crate::{
     AssetType, Catalog, HARNESS_NAMES, IndexRow, IndexTable, PeracError, Profile, Status,
     Workspace, parse_frontmatter,
@@ -516,15 +517,28 @@ fn check_mcp(
             collector.problem("mcp", format!("{asset_path}: missing from INDEX.md"));
         }
 
+        let mcp_json_rel = format!("{asset_path}/mcp.json");
         let pkg_rel = format!("{asset_path}/package.json");
         let cargo_rel = format!("{asset_path}/Cargo.toml");
+        let mcp_json_file = ws.confine(&mcp_json_rel).ok().filter(|p| p.is_file());
         let pkg_file = ws.confine(&pkg_rel).ok().filter(|p| p.is_file());
         let cargo_file = ws.confine(&cargo_rel).ok().filter(|p| p.is_file());
 
-        if pkg_file.is_none() && cargo_file.is_none() {
+        if mcp_json_file.is_none() && pkg_file.is_none() && cargo_file.is_none() {
             collector.problem(
                 "mcp",
-                format!("{asset_path}: missing package.json or Cargo.toml"),
+                format!("{asset_path}: missing mcp.json, package.json, or Cargo.toml"),
+            );
+        }
+
+        if let Some(mcp_json_path) = mcp_json_file {
+            validate_mcp_manifest_json(
+                name,
+                &asset_path,
+                &mcp_json_rel,
+                &mcp_json_path,
+                index_rows,
+                collector,
             );
         }
 
@@ -545,6 +559,43 @@ fn check_mcp(
             );
         }
     }
+}
+
+fn validate_mcp_manifest_json(
+    name: &str,
+    asset_path: &str,
+    mcp_json_rel: &str,
+    mcp_json_path: &Path,
+    index_rows: &BTreeMap<&str, &IndexRow>,
+    collector: &mut Collector,
+) {
+    let text = match fs::read_to_string(mcp_json_path) {
+        Ok(text) => text,
+        Err(err) => {
+            collector.problem("mcp", format!("{mcp_json_rel}: failed to read ({err})"));
+            return;
+        }
+    };
+    let manifest: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(val) => val,
+        Err(err) => {
+            collector.problem("mcp", format!("{mcp_json_rel}: invalid JSON ({err})"));
+            return;
+        }
+    };
+    if let Err(problems) = parse_mcp_manifest_value(name, mcp_json_rel, &manifest) {
+        for msg in problems {
+            collector.problem("mcp", msg);
+        }
+    }
+    check_manifest_description(
+        "mcp",
+        asset_path,
+        manifest.get("description").and_then(|v| v.as_str()),
+        "mcp.json",
+        index_rows,
+        collector,
+    );
 }
 
 fn validate_mcp_package_json(

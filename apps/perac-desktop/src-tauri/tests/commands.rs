@@ -505,12 +505,12 @@ fn guide_and_recommend_for_task_core_work_on_starter() {
 
     let overview = get_overview_core(&state).unwrap();
     assert!(overview.guide.health_score > 0);
-    assert_eq!(overview.guide.pillars.len(), 5);
+    assert_eq!(overview.guide.pillars.len(), 6);
     assert!(!overview.guide.grade.is_empty());
 
     let guide = get_guide_core(&state, false).unwrap();
     assert!(guide.health_score <= 100);
-    assert_eq!(guide.pillars.len(), 5);
+    assert_eq!(guide.pillars.len(), 6);
     assert!(guide.active_assets > 0);
     assert!(guide.total_tokens > 0);
     assert!(

@@ -183,7 +183,7 @@ fn cli_init_starter_check_budget_sync_doctor_and_mcp_handshake() {
         stderr_str(&route_out)
     );
 
-    // 7. `perac --workspace <tmp> mcp` stdio handshake -> exact 7 tools
+    // 7. `perac --workspace <tmp> mcp` stdio handshake -> exact 8 tools
     let responses = run_mcp_session(
         &ws,
         &[
@@ -212,7 +212,7 @@ fn cli_init_starter_check_budget_sync_doctor_and_mcp_handshake() {
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 7);
+    assert_eq!(tools.len(), 8);
     let tool_names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert_eq!(
         tool_names,
@@ -222,6 +222,7 @@ fn cli_init_starter_check_budget_sync_doctor_and_mcp_handshake() {
             "asset_budget",
             "asset_changelog",
             "check_workspace",
+            "audit_workspace",
             "guide_workspace",
             "recommend_workflow",
         ]
@@ -874,7 +875,7 @@ fn cli_guide_and_evolve_lifecycle_and_provider_flags() {
     let guide_json = parse_stdout_json(&guide_json_out);
     assert!(guide_json["health_score"].as_u64().unwrap_or(999) <= 100);
     assert!(!guide_json["grade"].as_str().unwrap_or("").is_empty());
-    assert_eq!(guide_json["pillars"].as_array().map(Vec::len), Some(5));
+    assert_eq!(guide_json["pillars"].as_array().map(Vec::len), Some(6));
     assert!(guide_json["actions"].is_array());
 
     let guide_human = run_perac(&["--workspace", ws_str, "guide"]);
