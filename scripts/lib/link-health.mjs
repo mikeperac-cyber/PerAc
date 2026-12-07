@@ -22,17 +22,16 @@ const ZERO = {
   copy: 0,
   orphan: 0,
   drifted: 0,
-  skipped: 0,
   expected: 0,
 };
 
 /**
  * health({ targets = names, bases = {} } = {}) →
- * [{ target, base, present, linked, missing, dangling, foreign, copy, orphan, drifted,
- *    skipped, expected }]
+ * [{ target, present, linked, missing, dangling, foreign, copy, orphan, drifted, expected }]
  *
  * `bases` overrides a harness root per target, the way `--dest` does, so a test can point
- * at a fixture instead of the machine's home directory.
+ * at a fixture instead of the machine's home directory. The base itself is not returned:
+ * the report only needs the counts, and a snapshot must not carry a machine path.
  */
 export function health({ targets = harnessNames, bases = {} } = {}) {
   return targets.map((targetName) => {
@@ -42,10 +41,7 @@ export function health({ targets = harnessNames, bases = {} } = {}) {
       for (const name of assetNames(type)) {
         const assetPath = type === "skill" ? `skills/${name}` : `agents/${name}.md`;
         // An asset for another harness is not missing here, the same rule doctor uses.
-        if (!catalogueIndex.supports(targetName, assetPath)) {
-          counts.skipped += 1;
-          continue;
-        }
+        if (!catalogueIndex.supports(targetName, assetPath)) continue;
         counts.expected += 1;
         const resolved = resolveAsset(targetName, type, name, bases[targetName]);
         const state = linkState(resolved.dest, path.join(root, assetPath));
@@ -57,6 +53,6 @@ export function health({ targets = harnessNames, bases = {} } = {}) {
         }
       }
     }
-    return { target: targetName, base, present: fs.existsSync(base), ...counts };
+    return { target: targetName, present: fs.existsSync(base), ...counts };
   });
 }

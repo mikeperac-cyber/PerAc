@@ -133,11 +133,8 @@ export function snapshot({ usage = false, mentioned = null, links = null } = {})
 
 const count = (value) => (Array.isArray(value) ? value.length : Number(value) || 0);
 
-const messages = (snapshot) => {
-  const found = snapshot?.findings;
-  if (Array.isArray(found?.details) && found.details.length) return found.details.map((item) => item.message);
-  return [...(found?.problems ?? []), ...(found?.warnings ?? []), ...(found?.notes ?? [])];
-};
+// A snapshot carries each finding once, with its rule; the plain arrays are `check --json`.
+const messages = (snapshot) => (snapshot?.findings?.details ?? []).map((item) => item.message);
 
 const coverageOf = (snapshot) => {
   const counts = { result: 0, task: 0, waiver: 0, none: 0 };

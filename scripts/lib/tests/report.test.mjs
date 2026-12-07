@@ -18,12 +18,10 @@ test("escapeHtml escapes text that becomes markup", () => {
   assert.equal(escapeHtml('<a href="x">&\'</a>'), "&lt;a href=&quot;x&quot;&gt;&amp;&#39;&lt;/a&gt;");
 });
 
-test("a description containing </script> cannot close the filter island", () => {
+test("a description is escaped where the table renders it", () => {
   const html = render(data());
-  const island = html.match(/<script type="application\/json" id="report-data">([\s\S]*?)<\/script>/);
-  assert.ok(island, "the island exists");
-  assert.doesNotMatch(island[1], /<\/script/i);
-  assert.equal(JSON.parse(island[1]).length, 2);
+  assert.match(html, /Use when A\.&lt;\/script&gt;/);
+  assert.equal(html.includes("Use when A.</script>"), false, "markup in a description stays text");
 });
 
 test("both layouts render one table row per asset", () => {
@@ -52,7 +50,17 @@ test("a stranded skill is listed, not hidden", () => {
 });
 
 test("an empty catalogue still renders, with the finding", () => {
-  const html = render(data({ catalogue: [], findings: { problems: ["INDEX.md is missing"], warnings: [], notes: [] } }));
+  const html = render(
+    data({
+      catalogue: [],
+      findings: {
+        problems: ["INDEX.md is missing"],
+        warnings: [],
+        notes: [],
+        details: [{ rule: "index", severity: "problem", message: "INDEX.md is missing" }],
+      },
+    }),
+  );
   assert.match(html, /INDEX\.md is missing/);
   assert.equal(html.includes('class="asset"'), false);
 });

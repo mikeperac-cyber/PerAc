@@ -423,8 +423,3 @@ export function findings() {
   const { assets, problems, warnings, notes } = review();
   return { assets, problems, warnings, notes };
 }
-
-/** The findings with the rule behind each one. */
-export function details() {
-  return review().details;
-}
