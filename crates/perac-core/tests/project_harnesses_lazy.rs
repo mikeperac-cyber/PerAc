@@ -1205,3 +1205,140 @@ fn find_project_manifest_handles_relative_and_unnormalized_paths() {
         assert_eq!(fs::canonicalize(&found_rel).unwrap(), canon_proj);
     }
 }
+
+#[test]
+fn lazy_mode_doctor_detects_drift_and_deleted_generated_dir_and_heals_with_fix() {
+    let (_ws_dir, ws) = setup_eight_harness_workspace();
+    let harness_root = tempfile::tempdir().unwrap();
+    let bases = make_eight_harness_bases(harness_root.path());
+    for kind in HarnessKind::ALL {
+        fs::create_dir_all(&bases[&kind]).unwrap();
+    }
+
+    sync::plan_and_apply(
+        &ws,
+        &SyncOptions {
+            targets: HarnessKind::ALL.to_vec(),
+            base_overrides: bases.clone(),
+            mode: SyncMode::Lazy,
+            apply: true,
+            ..Default::default()
+        },
+    )
+    .expect("lazy sync apply should succeed");
+
+    // 1. Drift generated-rule `perac-router` files on Cursor & Windsurf.
+    let cursor_router = bases[&HarnessKind::Cursor].join("rules/perac-router.mdc");
+    let windsurf_router = bases[&HarnessKind::Windsurf].join("rules/perac-router.md");
+    fs::write(&cursor_router, "tampered cursor router").unwrap();
+    fs::write(&windsurf_router, "tampered windsurf router").unwrap();
+
+    // 2. Delete `.perac-generated/` so link-based `perac-router` links become dangling too.
+    fs::remove_dir_all(ws.root().join(".perac-generated")).unwrap();
+
+    let diag = doctor::audit(
+        &ws,
+        &DoctorOptions {
+            targets: HarnessKind::ALL.to_vec(),
+            base_overrides: bases.clone(),
+            expected_mcps: vec!["perac".to_string()],
+            fix: true,
+            apply: false,
+        },
+    )
+    .expect("doctor dry-run fix should succeed");
+    assert!(!diag.ok);
+    for h in &diag.per_harness {
+        assert_eq!(
+            h.sync_mode,
+            SyncMode::Lazy,
+            "{} must stay in Lazy mode even when perac-router is drifted/dangling",
+            h.target
+        );
+        assert_eq!(
+            h.missing, 0,
+            "{} must not misclassify all skills as missing",
+            h.target
+        );
+    }
+    assert!(diag.repairs.iter().any(|r| r.harness == HarnessKind::Cursor
+        && r.asset == "skills/perac-router"
+        && !r.applied));
+    assert!(diag.repairs.iter().any(|r| r.harness == HarnessKind::Claude
+        && r.asset == "skills/perac-router"
+        && !r.applied));
+    // Dry-run must not recreate `.perac-generated/` or mutate tampered files.
+    assert!(!ws.root().join(".perac-generated").exists());
+    assert_eq!(
+        fs::read_to_string(&cursor_router).unwrap(),
+        "tampered cursor router"
+    );
+
+    // 3. Apply repairs: regenerates generated rules with backup and re-links dangling routers.
+    let healed = doctor::audit(
+        &ws,
+        &DoctorOptions {
+            targets: HarnessKind::ALL.to_vec(),
+            base_overrides: bases.clone(),
+            expected_mcps: vec!["perac".to_string()],
+            fix: true,
+            apply: true,
+        },
+    )
+    .expect("doctor --fix --apply should heal lazy mode");
+    assert!(
+        healed.ok,
+        "doctor errors after healing: {:?}",
+        healed.errors
+    );
+    assert!(
+        ws.root()
+            .join(".perac-generated/perac-router/SKILL.md")
+            .is_file()
+    );
+    for h in &healed.per_harness {
+        assert_eq!(h.sync_mode, SyncMode::Lazy);
+        assert_eq!(h.missing, 0, "{} missing after fix", h.target);
+        assert_eq!(h.dangling, 0, "{} dangling after fix", h.target);
+        assert_eq!(h.drifted, 0, "{} drifted after fix", h.target);
+        assert_eq!(h.orphan, 0, "{} orphan after fix", h.target);
+    }
+    assert!(
+        healed
+            .repairs
+            .iter()
+            .any(|r| r.harness == HarnessKind::Cursor && r.applied && r.backup.is_some())
+    );
+    assert!(
+        healed
+            .repairs
+            .iter()
+            .any(|r| r.harness == HarnessKind::Windsurf && r.applied && r.backup.is_some())
+    );
+    assert!(
+        healed
+            .repairs
+            .iter()
+            .any(|r| r.harness == HarnessKind::Claude && r.applied && r.action == "re-linked")
+    );
+
+    // Subsequent clean doctor check stays green in Lazy Mode.
+    let verified = doctor::audit(
+        &ws,
+        &DoctorOptions {
+            targets: HarnessKind::ALL.to_vec(),
+            base_overrides: bases,
+            expected_mcps: vec!["perac".to_string()],
+            fix: false,
+            apply: false,
+        },
+    )
+    .unwrap();
+    assert!(verified.ok, "verified errors: {:?}", verified.errors);
+    assert!(
+        verified
+            .per_harness
+            .iter()
+            .all(|h| h.sync_mode == SyncMode::Lazy)
+    );
+}

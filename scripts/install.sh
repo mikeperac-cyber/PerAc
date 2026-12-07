@@ -87,7 +87,11 @@ else
 fi
 
 TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t perac-install)"
+STAGING_BIN=""
 cleanup() {
+  if [ -n "$STAGING_BIN" ]; then
+    rm -f "$STAGING_BIN"
+  fi
   rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT INT TERM
@@ -124,8 +128,12 @@ tar -xzf "$ARCHIVE_PATH" -C "$TMP_DIR"
 [ -f "${TMP_DIR}/perac" ] || fail "archive ${ARCHIVE} did not contain perac binary"
 
 mkdir -p "$INSTALL_DIR"
-cp "${TMP_DIR}/perac" "${INSTALL_DIR}/perac"
-chmod 755 "${INSTALL_DIR}/perac"
+STAGING_BIN="${INSTALL_DIR}/.perac.tmp.$$"
+if ! cp "${TMP_DIR}/perac" "$STAGING_BIN" || ! chmod 755 "$STAGING_BIN" || ! mv -f "$STAGING_BIN" "${INSTALL_DIR}/perac"; then
+  rm -f "$STAGING_BIN"
+  fail "failed to install perac binary to ${INSTALL_DIR}/perac"
+fi
+STAGING_BIN=""
 
 printf 'Installed perac to %s/perac (SHA-256 verified).\n' "$INSTALL_DIR"
 

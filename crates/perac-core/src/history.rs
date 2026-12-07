@@ -194,7 +194,7 @@ fn parse_history_file(path: &Path, limit: Option<usize>) -> Vec<HistorySnapshot>
     };
     let reader = BufReader::new(file);
     let mut ring = match limit {
-        Some(cap) => VecDeque::with_capacity(cap),
+        Some(cap) => VecDeque::with_capacity(cap.min(1024)),
         None => VecDeque::new(),
     };
 

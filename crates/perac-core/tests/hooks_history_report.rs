@@ -1202,3 +1202,89 @@ fn report_generates_valid_svg_badge_and_scrubbed_markdown() {
     assert!(!md.contains("fake_user_home"));
     assert!(!md.contains(&ws_root.to_string_lossy().to_string()));
 }
+
+#[test]
+fn windowed_usage_credits_recent_telemetry_when_pre_cutoff_native_logs_exist() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let ws_root = root.join("ws");
+    let ws = starter::init_workspace(&ws_root, true).unwrap();
+
+    // Place a stale Claude native transcript whose mtime is 30 days before `now`.
+    let claude_root = root.join("claude_projects/proj-stale");
+    fs::create_dir_all(&claude_root).unwrap();
+    let stale_log = claude_root.join("old-session.jsonl");
+    {
+        use std::io::Write;
+        let mut f = fs::File::create(&stale_log).unwrap();
+        writeln!(
+            f,
+            r#"{{"timestamp":"2026-10-01T00:00:00Z","type":"tool_use","input":{{"skill":"simplify"}}}}"#
+        )
+        .unwrap();
+        f.sync_all().unwrap();
+        let thirty_days_ago =
+            std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 86_400);
+        f.set_modified(thirty_days_ago).unwrap();
+    }
+
+    // Write a recent in-window Claude telemetry event.
+    let now = chrono::Utc::now();
+    let recent_ts = (now - chrono::TimeDelta::hours(1)).to_rfc3339();
+    let telemetry_dir = ws_root.join(".perac-telemetry");
+    fs::create_dir_all(&telemetry_dir).unwrap();
+    fs::write(
+        telemetry_dir.join("events.jsonl"),
+        format!(
+            "{}\n",
+            json!({
+                "ts": recent_ts,
+                "harness": "claude",
+                "event": "post-tool",
+                "tool": "Skill",
+                "asset": "skills/code-review",
+                "decision": null,
+                "rule_id": null
+            })
+        ),
+    )
+    .unwrap();
+
+    let mut roots = BTreeMap::new();
+    roots.insert(HarnessKind::Claude, root.join("claude_projects"));
+
+    let scan: UsageScan = usage::scan(
+        &ws,
+        &UsageOptions {
+            days: 7,
+            source: UsageSource::Claude,
+            roots,
+            now_ms: Some(now.timestamp_millis()),
+        },
+    );
+
+    let review_hits = scan
+        .rows
+        .iter()
+        .find(|r| r.name == "code-review")
+        .map(|r| r.count);
+    assert_eq!(
+        review_hits,
+        Some(1),
+        "stale pre-cutoff Claude native log must not suppress recent Claude telemetry under days=7: {:?}",
+        scan.rows
+    );
+    assert!(scan.rows.iter().all(|r| r.name != "simplify"));
+}
+
+#[test]
+fn list_history_handles_usize_max_limit_without_panicking() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = starter::init_workspace(dir.path(), true).unwrap();
+
+    let (snap, appended) = history::record_snapshot(&ws, &GuideOptions::default()).unwrap();
+    assert!(appended);
+
+    let loaded = history::list_history(&ws, usize::MAX);
+    assert_eq!(loaded, vec![snap]);
+}

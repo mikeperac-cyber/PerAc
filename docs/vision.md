@@ -131,7 +131,7 @@ PerAc/
 ├── Cargo.toml                  # Rust workspace manifest
 ├── crates/
 │   ├── perac-core/             # Domain library (single source of truth)
-│   └── perac-cli/              # `perac` binary (21 subcommands + `perac mcp`)
+│   └── perac-cli/              # `perac` binary (21 subcommands, including `perac mcp`)
 ├── apps/
 │   └── perac-desktop/          # Tauri v2 desktop shell + Vite/TypeScript UI
 ├── scripts/

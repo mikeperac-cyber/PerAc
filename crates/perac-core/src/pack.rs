@@ -77,9 +77,9 @@ pub(crate) struct SafeFileEntry {
 
 /// Exports non-deprecated workspace assets into a portable, SHA-256-verified [`PeracPack`].
 ///
-/// Refuses export if `checks::run(ws)` reports secret/machine-path problems or if
-/// `audit::scan_workspace(ws)` reports non-waived `Critical` findings, unless `opts.allow_risky`
-/// is `true`.
+/// Refuses export if `checks::run(ws)` reports secret, machine-path, local-override, or env-file
+/// problems or if `audit::scan_workspace(ws)` reports non-waived `Critical` findings, unless
+/// `opts.allow_risky` is `true`.
 pub fn export_pack(ws: &Workspace, opts: &PackExportOptions) -> Result<PeracPack, PeracError> {
     if opts.profile.is_some() && opts.plugin.is_some() {
         return Err(PeracError::Validation(
@@ -100,13 +100,16 @@ pub fn export_pack(ws: &Workspace, opts: &PackExportOptions) -> Result<PeracPack
             .iter()
             .filter(|d| {
                 d.severity == Severity::Problem
-                    && matches!(d.rule.as_str(), "secrets" | "machine paths")
+                    && matches!(
+                        d.rule.as_str(),
+                        "secrets" | "machine paths" | "local overrides" | "env files"
+                    )
             })
             .map(|d| d.message.clone())
             .collect();
         if !hygiene_blocks.is_empty() {
             return Err(PeracError::Validation(format!(
-                "refusing pack export due to secret or machine-path finding(s): {} (use allow_risky to override)",
+                "refusing pack export due to secret, machine-path, local-override, or env-file finding(s): {} (use allow_risky to override)",
                 hygiene_blocks.join("; ")
             )));
         }
@@ -407,6 +410,9 @@ fn build_pack_asset(
         let entries = collect_safe_tree(&abs_dir, PACK_SKIP_DIRS)?;
         for entry in entries {
             validate_pack_rel_path(&entry.rel_path)?;
+            if is_excluded_pack_rel_path(&entry.rel_path) {
+                continue;
+            }
             let bytes = fs::read(&entry.src_path)?;
             let content_utf8 = String::from_utf8(bytes).map_err(|_| {
                 PeracError::Validation(format!(
@@ -438,6 +444,20 @@ fn build_pack_asset(
         sha256,
         files,
     })
+}
+
+fn is_excluded_pack_rel_path(rel_path: &str) -> bool {
+    let mut segments = rel_path.split('/').peekable();
+    while let Some(seg) = segments.next() {
+        if segments.peek().is_none() {
+            return checks::is_restricted_env_file_name(seg)
+                || checks::is_local_override_file_name(seg);
+        }
+        if checks::is_restricted_env_file_name(seg) {
+            return true;
+        }
+    }
+    false
 }
 
 fn resolve_pack_name(

@@ -936,7 +936,7 @@ fn scan_mcp_manifest(
     };
 
     if let Some(desc) = obj.get("description").and_then(Value::as_str) {
-        scan_injection(path, desc, waivers, findings);
+        scan_json_description(path, text, desc, waivers, findings);
     }
 
     if let Some(cmd) = obj.get("command").and_then(Value::as_str) {
@@ -946,18 +946,21 @@ fn scan_mcp_manifest(
     for key in ["mcpServers", "servers"] {
         if let Some(servers) = obj.get(key).and_then(Value::as_object) {
             for (server_name, entry) in servers {
-                if let Some(entry_obj) = entry.as_object()
-                    && let Some(cmd) = entry_obj.get("command").and_then(Value::as_str)
-                {
-                    audit_mcp_server_entry(
-                        path,
-                        text,
-                        Some(server_name),
-                        cmd,
-                        entry_obj,
-                        waivers,
-                        findings,
-                    );
+                if let Some(entry_obj) = entry.as_object() {
+                    if let Some(desc) = entry_obj.get("description").and_then(Value::as_str) {
+                        scan_json_description(path, text, desc, waivers, findings);
+                    }
+                    if let Some(cmd) = entry_obj.get("command").and_then(Value::as_str) {
+                        audit_mcp_server_entry(
+                            path,
+                            text,
+                            Some(server_name),
+                            cmd,
+                            entry_obj,
+                            waivers,
+                            findings,
+                        );
+                    }
                 }
             }
         }
@@ -1141,12 +1144,14 @@ fn find_unpinned_npx_package<'a>(args: &[&'a str]) -> Option<&'a str> {
         return None;
     }
     let mut skip_next = false;
+    let mut saw_pinned_package_flag = false;
     for arg in args {
         if skip_next {
             skip_next = false;
             if !is_pinned_npm_package(arg) {
                 return Some(arg);
             }
+            saw_pinned_package_flag = true;
             continue;
         }
         if *arg == "-p" || *arg == "--package" {
@@ -1157,10 +1162,14 @@ fn find_unpinned_npx_package<'a>(args: &[&'a str]) -> Option<&'a str> {
             if !is_pinned_npm_package(pkg) {
                 return Some(pkg);
             }
+            saw_pinned_package_flag = true;
             continue;
         }
         if arg.starts_with('-') {
             continue;
+        }
+        if saw_pinned_package_flag {
+            return None;
         }
         if arg.starts_with("./") || arg.starts_with("../") {
             return None;
@@ -1195,12 +1204,14 @@ fn is_pinned_npm_package(pkg: &str) -> bool {
 fn find_unpinned_uvx_package<'a>(args: &[&'a str]) -> Option<&'a str> {
     let mut skip_next = false;
     let mut check_from_next = false;
+    let mut saw_pinned_package_flag = false;
     for arg in args {
         if check_from_next {
             check_from_next = false;
             if !is_pinned_python_package(arg) {
                 return Some(arg);
             }
+            saw_pinned_package_flag = true;
             continue;
         }
         if skip_next {
@@ -1215,6 +1226,7 @@ fn find_unpinned_uvx_package<'a>(args: &[&'a str]) -> Option<&'a str> {
             if !is_pinned_python_package(pkg) {
                 return Some(pkg);
             }
+            saw_pinned_package_flag = true;
             continue;
         }
         if matches!(*arg, "--python" | "-p" | "--with" | "--index-url" | "-i") {
@@ -1223,6 +1235,9 @@ fn find_unpinned_uvx_package<'a>(args: &[&'a str]) -> Option<&'a str> {
         }
         if arg.starts_with('-') {
             continue;
+        }
+        if saw_pinned_package_flag {
+            return None;
         }
         if arg.starts_with("./") || arg.starts_with("../") {
             return None;
@@ -1304,7 +1319,7 @@ fn scan_plugin_manifest(
     };
 
     if let Some(desc) = obj.get("description").and_then(Value::as_str) {
-        scan_injection(path, desc, waivers, findings);
+        scan_json_description(path, text, desc, waivers, findings);
     }
 
     for key in ["skills", "agents", "mcp"] {
@@ -1407,6 +1422,39 @@ fn scan_json_scripts_object(
                     "Remove access to credential files from package scripts.",
                 );
             }
+        }
+    }
+}
+
+fn scan_json_description(
+    path: &str,
+    raw_text: &str,
+    desc: &str,
+    waivers: &HashSet<String>,
+    findings: &mut Vec<AuditFinding>,
+) {
+    let start = findings.len();
+    scan_injection(path, desc, waivers, findings);
+    if findings.len() == start {
+        return;
+    }
+    let json_desc = serde_json::to_string(desc).ok();
+    let exact_desc_line = json_desc
+        .as_deref()
+        .and_then(|quoted| find_line_containing(raw_text, quoted));
+    let key_line = find_line_containing(raw_text, "\"description\"");
+    for finding in &mut findings[start..] {
+        let mapped_line = exact_desc_line
+            .or_else(|| {
+                finding
+                    .excerpt
+                    .as_deref()
+                    .filter(|ex| !ex.ends_with("..."))
+                    .and_then(|ex| find_line_containing(raw_text, ex))
+            })
+            .or(key_line);
+        if let Some(line) = mapped_line {
+            finding.line = Some(line);
         }
     }
 }

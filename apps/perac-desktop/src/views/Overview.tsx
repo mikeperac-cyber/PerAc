@@ -24,6 +24,7 @@ import {
   buildSparklinePath,
   formatTokenSavings,
   healthScoreTone,
+  resolveOverviewSyncMode,
   trustGradeTone,
 } from "./viewHelpers";
 
@@ -109,6 +110,10 @@ export function OverviewView({
 }: OverviewProps) {
   const [selectedProfile, setSelectedProfile] = useState<string>("");
   const [syncMode, setSyncMode] = useState<SyncMode>("full");
+  const syncModeRef = useRef<SyncMode>("full");
+  syncModeRef.current = syncMode;
+  const userToggledSyncModeRef = useRef(false);
+  const lastWorkspacePathRef = useRef<string | null>(null);
   const [severityFilter, setSeverityFilter] = useState<Severity | "all">("all");
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionOutput, setActionOutput] = useState<ActionOutput | null>(null);
@@ -120,38 +125,75 @@ export function OverviewView({
   const [reportFormat, setReportFormat] = useState<ReportFormat>("svg");
   const reportFormatRef = useRef<ReportFormat>("svg");
   reportFormatRef.current = reportFormat;
+  const reportRequestIdRef = useRef(0);
   const [reportContent, setReportContent] = useState<string | null>(null);
   const [loadingReport, setLoadingReport] = useState(false);
   const [copiedReport, setCopiedReport] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      reportRequestIdRef.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     setLiveGuide(null);
   }, [overview]);
 
   useEffect(() => {
-    if (!overview) {
-      return;
+    const prevWorkspacePath = lastWorkspacePathRef.current;
+    const nextWorkspacePath = overview?.workspacePath ?? null;
+    if (prevWorkspacePath !== nextWorkspacePath) {
+      reportRequestIdRef.current += 1;
+      setReportOpen(false);
+      setReportContent(null);
+      setLoadingReport(false);
     }
-    const present = overview.doctor.per_harness.filter((h) => h.present);
-    if (present.length > 0 && present.every((h) => h.sync_mode === "lazy")) {
-      setSyncMode("lazy");
+
+    const next = resolveOverviewSyncMode(
+      {
+        syncMode: syncModeRef.current,
+        workspacePath: prevWorkspacePath,
+        userToggled: userToggledSyncModeRef.current,
+      },
+      overview,
+    );
+    lastWorkspacePathRef.current = next.workspacePath;
+    userToggledSyncModeRef.current = next.userToggled;
+    if (next.syncMode !== syncModeRef.current) {
+      syncModeRef.current = next.syncMode;
+      setSyncMode(next.syncMode);
     }
   }, [overview]);
 
   const loadReport = useCallback(
     async (format: ReportFormat) => {
+      const requestId = ++reportRequestIdRef.current;
       setReportFormat(format);
       reportFormatRef.current = format;
       setReportOpen(true);
       setLoadingReport(true);
+      setReportContent(null);
       setCopiedReport(false);
       try {
         const rendered = await generateReport(format);
+        if (
+          reportRequestIdRef.current !== requestId ||
+          reportFormatRef.current !== format
+        ) {
+          return;
+        }
         setReportContent(rendered);
       } catch (err) {
+        if (reportRequestIdRef.current !== requestId) {
+          return;
+        }
+        setReportContent(null);
         onError(err);
       } finally {
-        setLoadingReport(false);
+        if (reportRequestIdRef.current === requestId) {
+          setLoadingReport(false);
+        }
       }
     },
     [onError],
@@ -288,6 +330,12 @@ export function OverviewView({
 
   function handleGenerateReport(format: ReportFormat) {
     return loadReport(format);
+  }
+
+  function handleSelectSyncMode(mode: SyncMode) {
+    userToggledSyncModeRef.current = true;
+    syncModeRef.current = mode;
+    setSyncMode(mode);
   }
 
   async function handleCopyReport() {
@@ -813,7 +861,6 @@ export function OverviewView({
                     key={fmt}
                     type="button"
                     className={`btn btn-sm ${reportFormat === fmt ? "btn-primary" : ""}`}
-                    disabled={loadingReport}
                     onClick={() => void handleGenerateReport(fmt)}
                   >
                     {label}
@@ -976,7 +1023,7 @@ export function OverviewView({
                 type="button"
                 className={`btn btn-sm ${syncMode === "full" ? "btn-primary" : ""}`}
                 disabled={busyAction !== null}
-                onClick={() => setSyncMode("full")}
+                onClick={() => handleSelectSyncMode("full")}
               >
                 Full Mode
               </button>
@@ -984,7 +1031,7 @@ export function OverviewView({
                 type="button"
                 className={`btn btn-sm ${syncMode === "lazy" ? "btn-primary" : ""}`}
                 disabled={busyAction !== null}
-                onClick={() => setSyncMode("lazy")}
+                onClick={() => handleSelectSyncMode("lazy")}
               >
                 Lazy Mode (-{tokenSavings.savingsPct}%)
               </button>

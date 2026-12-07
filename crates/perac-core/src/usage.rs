@@ -284,7 +284,6 @@ pub fn scan(ws: &Workspace, opts: &UsageOptions) -> UsageScan {
             }
 
             files += 1;
-            *native_files_by_harness.entry(kind).or_insert(0) += 1;
 
             if let Some(cutoff) = cutoff_ms
                 && let Ok(meta) = entry.metadata()
@@ -294,6 +293,8 @@ pub fn scan(ws: &Workspace, opts: &UsageOptions) -> UsageScan {
             {
                 continue;
             }
+
+            *native_files_by_harness.entry(kind).or_insert(0) += 1;
 
             let Ok(file) = File::open(entry.path()) else {
                 continue;

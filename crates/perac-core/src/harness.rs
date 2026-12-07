@@ -1276,46 +1276,62 @@ fn inspect_dry_run_router_copy(
     }
 }
 
-/// Checks whether `perac-router` exists in `base` and is validly linked, copied, or rendered
-/// from `<workspace>/.perac-generated/perac-router`.
+/// Checks whether `perac-router` exists in `base` and classifies its link, copy, or
+/// generated-rule state against the deterministic lazy router stub.
 pub(crate) fn inspect_lazy_router(
     ws: &Workspace,
     kind: HarnessKind,
     base: &Path,
 ) -> Option<(PathBuf, LinkStatus)> {
+    if Catalog::exists(ws, AssetType::Skill, LAZY_ROUTER_SKILL_NAME) {
+        return None;
+    }
     let dest = asset_dest_for(kind, base, AssetType::Skill, LAZY_ROUTER_SKILL_NAME)?;
     let meta = fs::symlink_metadata(&dest).ok()?;
-    let router_dir = ws.confine(LAZY_ROUTER_REL_DIR).ok()?;
-    let router_skill_md = ws.confine(LAZY_ROUTER_REL_SKILL_MD).ok()?;
-    if !router_skill_md.is_file() {
-        return None;
-    }
+    let raw_md = render_lazy_router_skill_md();
 
     if kind.uses_generated_rules() {
-        if is_link_or_junction(&dest, &meta) || !meta.is_file() {
-            return None;
-        }
-        let raw_md = fs::read_to_string(&router_skill_md).ok()?;
         let expected =
             render_generated_content(kind, AssetType::Skill, LAZY_ROUTER_SKILL_NAME, &raw_md)?;
-        let actual = fs::read(&dest).ok()?;
-        if bytes_hash(&actual) == bytes_hash(expected.as_bytes()) {
-            return Some((
-                dest,
-                LinkStatus::Linked {
-                    target: LAZY_ROUTER_REL_SKILL_MD.to_string(),
-                },
-            ));
+        if is_link_or_junction(&dest, &meta) {
+            if fs::read(&dest).is_err() {
+                return Some((
+                    dest,
+                    LinkStatus::Dangling {
+                        target: LAZY_ROUTER_REL_SKILL_MD.to_string(),
+                    },
+                ));
+            }
+            return Some((dest, LinkStatus::Copy { drifted: true }));
         }
-        return None;
+        if !meta.is_file() {
+            return Some((dest, LinkStatus::Copy { drifted: true }));
+        }
+        let Ok(actual) = fs::read(&dest) else {
+            return Some((dest, LinkStatus::Copy { drifted: true }));
+        };
+        let status = if bytes_hash(&actual) == bytes_hash(expected.as_bytes()) {
+            LinkStatus::Linked {
+                target: LAZY_ROUTER_REL_SKILL_MD.to_string(),
+            }
+        } else {
+            LinkStatus::Copy { drifted: true }
+        };
+        return Some((dest, status));
     }
 
-    let status = classify_link(ws, &dest, &router_dir);
-    match &status {
-        LinkStatus::Linked { target } if target == LAZY_ROUTER_REL_DIR => Some((dest, status)),
-        LinkStatus::Copy { drifted: false } => Some((dest, status)),
-        _ => None,
+    let router_dir = ws.confine(LAZY_ROUTER_REL_DIR).ok()?;
+    if is_link_or_junction(&dest, &meta) {
+        let status = classify_link(ws, &dest, &router_dir);
+        return match &status {
+            LinkStatus::Linked { target } if target == LAZY_ROUTER_REL_DIR => Some((dest, status)),
+            LinkStatus::Dangling { .. } => Some((dest, status)),
+            _ => None,
+        };
     }
+
+    let status = inspect_dry_run_router_copy(ws, &dest, &router_dir, &raw_md);
+    Some((dest, status))
 }
 
 /// Removes a PerAc-managed `perac-router` stub from `base` when syncing in `SyncMode::Full`.

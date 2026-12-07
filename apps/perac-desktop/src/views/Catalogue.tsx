@@ -209,19 +209,6 @@ export function CatalogueView({
   }, [newModalOpen, creatingAsset]);
 
   useEffect(() => {
-    if (!importModalOpen) {
-      return;
-    }
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !previewingImport && !applyingImport) {
-        setImportModalOpen(false);
-      }
-    };
-    window.addEventListener("keydown", handleKey);
-    return () => window.removeEventListener("keydown", handleKey);
-  }, [importModalOpen, previewingImport, applyingImport]);
-
-  useEffect(() => {
     if (!newModalOpen) {
       setBudgetPreview(null);
       setLoadingPreview(false);

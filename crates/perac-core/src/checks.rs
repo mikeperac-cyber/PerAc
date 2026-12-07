@@ -1286,6 +1286,26 @@ fn check_cross_references(
     }
 }
 
+/// Returns `true` if `file_name` is a `.env` or `.env.*` file (excluding safe templates).
+pub(crate) fn is_restricted_env_file_name(file_name: &str) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    if lower == ".env" {
+        return true;
+    }
+    if lower.starts_with(".env.") {
+        return !matches!(
+            lower.as_str(),
+            ".env.example" | ".env.template" | ".env.sample"
+        );
+    }
+    false
+}
+
+/// Returns `true` if `file_name` is a `*.local.json` override file.
+pub(crate) fn is_local_override_file_name(file_name: &str) -> bool {
+    file_name.to_ascii_lowercase().ends_with(".local.json")
+}
+
 fn is_walkable_entry(entry: &DirEntry) -> bool {
     if entry.depth() == 0 {
         return true;
@@ -1296,7 +1316,10 @@ fn is_walkable_entry(entry: &DirEntry) -> bool {
     let Some(name) = entry.file_name().to_str() else {
         return false;
     };
-    if name.starts_with('.') && name != ".github" {
+    if name.starts_with('.')
+        && name != ".github"
+        && !(entry.file_type().is_file() && is_restricted_env_file_name(name))
+    {
         return false;
     }
     if entry.file_type().is_dir() && SCAN_SKIP_DIRS.contains(&name) {
@@ -1327,8 +1350,18 @@ fn check_workspace_hygiene(
     }
     walked.sort_by(|a, b| a.0.cmp(&b.0));
 
+    let mut flagged_env_paths = HashSet::new();
     for (rel_path, abs_path, file_name) in walked {
-        if file_name.ends_with(".local.json") {
+        if is_restricted_env_file_name(&file_name) {
+            flagged_env_paths.insert(rel_path.clone());
+            collector.problem(
+                "env files",
+                format!("{rel_path}: secrets belong outside the repo or in *.local.json"),
+            );
+            continue;
+        }
+
+        if is_local_override_file_name(&file_name) {
             collector.problem(
                 "local overrides",
                 format!("{rel_path}: local override in the repo — it is meant to stay untracked"),
@@ -1374,6 +1407,9 @@ fn check_workspace_hygiene(
     }
 
     for env_file in [".env", ".env.local"] {
+        if flagged_env_paths.contains(env_file) {
+            continue;
+        }
         match ws.confine(env_file) {
             Ok(path) if path.exists() => collector.problem(
                 "env files",

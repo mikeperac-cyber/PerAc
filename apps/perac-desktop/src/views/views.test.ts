@@ -19,6 +19,7 @@ import {
   isPruneScanStale,
   nextNewAssetDescription,
   parseStaleDaysDraft,
+  resolveOverviewSyncMode,
   sortAuditFindingsBySeverity,
   sortConfusionPairs,
   trustGradeTone,
@@ -615,5 +616,76 @@ describe("trustGradeTone", () => {
     expect(trustGradeTone(65)).toBe("err");
     expect(trustGradeTone(40)).toBe("err");
     expect(trustGradeTone(Number.NaN)).toBe("err");
+  });
+});
+
+describe("resolveOverviewSyncMode", () => {
+  const makeOverview = (workspacePath: string, modes: Array<"full" | "lazy">) => ({
+    workspacePath,
+    doctor: {
+      ok: true,
+      per_harness: modes.map((sync_mode, idx) => ({
+        target: (idx === 0 ? "claude" : "cursor") as "claude" | "cursor",
+        present: true,
+        sync_mode,
+        linked: 1,
+        missing: 0,
+        dangling: 0,
+        foreign: 0,
+        copy: 0,
+        drifted: 0,
+        orphan: 0,
+        expected: 1,
+      })),
+      repairs: [],
+      hook_enabled: true,
+      warnings: [],
+      errors: [],
+    },
+  });
+
+  it("infers workspace default on load and preserves user toggle across same-workspace refreshes", () => {
+    const initial = resolveOverviewSyncMode(
+      { syncMode: "full", workspacePath: null, userToggled: false },
+      makeOverview("/ws/alpha", ["lazy", "lazy"]),
+    );
+    expect(initial).toEqual({
+      syncMode: "lazy",
+      workspacePath: "/ws/alpha",
+      userToggled: false,
+    });
+
+    // User clicks Full Mode while watcher refreshes `/ws/alpha`.
+    const userClickedFull = {
+      ...initial,
+      syncMode: "full" as const,
+      userToggled: true,
+    };
+    const afterWatcherRefresh = resolveOverviewSyncMode(
+      userClickedFull,
+      makeOverview("/ws/alpha", ["lazy", "lazy"]),
+    );
+    expect(afterWatcherRefresh).toEqual(userClickedFull);
+
+    // Switching to another workspace resets userToggled and adopts the new workspace default.
+    const switchedWorkspace = resolveOverviewSyncMode(
+      afterWatcherRefresh,
+      makeOverview("/ws/beta", ["full", "full"]),
+    );
+    expect(switchedWorkspace).toEqual({
+      syncMode: "full",
+      workspacePath: "/ws/beta",
+      userToggled: false,
+    });
+
+    const switchedToLazyWorkspace = resolveOverviewSyncMode(
+      { syncMode: "full", workspacePath: "/ws/beta", userToggled: true },
+      makeOverview("/ws/gamma", ["lazy"]),
+    );
+    expect(switchedToLazyWorkspace).toEqual({
+      syncMode: "lazy",
+      workspacePath: "/ws/gamma",
+      userToggled: false,
+    });
   });
 });

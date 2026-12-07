@@ -3,9 +3,11 @@ import {
   type AuditFinding,
   type AuditSeverity,
   type ConfusionPair,
+  type OverviewDto,
   type ProposalMetrics,
   type ProviderKind,
   type PruneCard,
+  type SyncMode,
 } from "../api";
 
 export interface OllamaErrorInfo {
@@ -525,4 +527,45 @@ export function trustGradeTone(
   if (gradeOrScore >= 80) return "ok";
   if (gradeOrScore >= 70) return "warn";
   return "err";
+}
+
+export interface OverviewSyncModeState {
+  syncMode: SyncMode;
+  workspacePath: string | null;
+  userToggled: boolean;
+}
+
+/**
+ * Resolves the Overview syncMode selection across overview/watcher refreshes.
+ * Preserves user-initiated toggles on the same workspace and resets to the
+ * inferred workspace default when switching workspaces or before any toggle.
+ */
+export function resolveOverviewSyncMode(
+  prev: OverviewSyncModeState,
+  overview: Pick<OverviewDto, "workspacePath" | "doctor"> | null,
+): OverviewSyncModeState {
+  if (!overview) {
+    return {
+      syncMode: prev.syncMode,
+      workspacePath: null,
+      userToggled: false,
+    };
+  }
+
+  const workspaceChanged = prev.workspacePath !== overview.workspacePath;
+  if (!workspaceChanged && prev.userToggled) {
+    return prev;
+  }
+
+  const present = overview.doctor.per_harness.filter((h) => h.present);
+  const inferred: SyncMode =
+    present.length > 0 && present.every((h) => h.sync_mode === "lazy")
+      ? "lazy"
+      : "full";
+
+  return {
+    syncMode: inferred,
+    workspacePath: overview.workspacePath,
+    userToggled: false,
+  };
 }

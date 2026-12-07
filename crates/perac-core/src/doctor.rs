@@ -7,14 +7,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::harness::{
     self, HarnessAdapter, HarnessKind, McpCheckState, backup_existing_dest,
-    create_or_fallback_copy, render_generated_asset, write_generated_file,
+    create_or_fallback_copy, render_generated_asset, render_generated_content,
+    write_generated_file,
 };
 use crate::link_state::{
     LinkStatus, backup_path, is_link_or_junction, normalize_link_target, remove_link_only,
     target_inside_workspace,
 };
 use crate::sync::{
-    LAZY_ROUTER_REL_DIR, LAZY_ROUTER_SKILL_NAME, SyncMode, load_optional_index, normalize_targets,
+    LAZY_ROUTER_REL_DIR, LAZY_ROUTER_SKILL_NAME, SyncMode, ensure_lazy_router_skill,
+    load_optional_index, normalize_targets, render_lazy_router_skill_md,
 };
 use crate::{AssetType, Catalog, PeracError, Status, Workspace};
 
@@ -281,6 +283,10 @@ fn process_asset_status(
                     }
                 } else if ctx.opts.apply {
                     if let Some(dest) = ctx.dest {
+                        if ctx.asset_type == AssetType::Skill && ctx.name == LAZY_ROUTER_SKILL_NAME
+                        {
+                            ensure_lazy_router_skill(ctx.ws)?;
+                        }
                         let repo_path = ctx.ws.confine(ctx.repo_rel)?;
                         remove_link_only(dest)?;
                         let action = create_or_fallback_copy(
@@ -339,6 +345,10 @@ fn process_asset_status(
             if ctx.opts.fix {
                 if ctx.opts.apply {
                     if let Some(dest) = ctx.dest {
+                        if ctx.asset_type == AssetType::Skill && ctx.name == LAZY_ROUTER_SKILL_NAME
+                        {
+                            ensure_lazy_router_skill(ctx.ws)?;
+                        }
                         let repo_path = ctx.ws.confine(ctx.repo_rel)?;
                         let bak = backup_path(dest);
                         let bak_name = bak.file_name().map(|s| s.to_string_lossy().into_owned());
@@ -404,8 +414,17 @@ fn repair_generated_rule(
         let Some(dest) = ctx.dest else {
             return Ok(false);
         };
-        let Some(expected) = render_generated_asset(ctx.ws, ctx.kind, ctx.asset_type, ctx.name)?
-        else {
+        let expected = if ctx.asset_type == AssetType::Skill && ctx.name == LAZY_ROUTER_SKILL_NAME {
+            render_generated_content(
+                ctx.kind,
+                AssetType::Skill,
+                LAZY_ROUTER_SKILL_NAME,
+                &render_lazy_router_skill_md(),
+            )
+        } else {
+            render_generated_asset(ctx.ws, ctx.kind, ctx.asset_type, ctx.name)?
+        };
+        let Some(expected) = expected else {
             return Ok(false);
         };
         let backup = backup_existing_dest(dest)?;

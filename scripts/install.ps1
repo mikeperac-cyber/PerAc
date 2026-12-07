@@ -25,7 +25,11 @@ if (-not [Environment]::Is64BitOperatingSystem) {
     throw "Unsupported Windows architecture: 64-bit Windows is required."
 }
 
-$arch = $env:PROCESSOR_ARCHITECTURE
+$arch = if ($env:PROCESSOR_ARCHITECTURE -eq "x86" -and $env:PROCESSOR_ARCHITEW6432) {
+    $env:PROCESSOR_ARCHITEW6432
+} else {
+    $env:PROCESSOR_ARCHITECTURE
+}
 if ($arch -ne "AMD64" -and $arch -ne "ARM64") {
     throw "Unsupported processor architecture: $arch"
 }
