@@ -51,6 +51,7 @@ h1, h2, h3 { margin: 0; letter-spacing: -0.01em; }
 .eyebrow { margin: 0 0 6px; color: var(--muted); font-size: 12px; letter-spacing: 0.16em; text-transform: uppercase; }
 .masthead h1 { font-size: clamp(28px, 4vw, 40px); font-weight: 650; }
 .masthead .meta { margin: 0; color: var(--muted); font-size: 13px; }
+.scan-note { margin: 14px 0 0; color: var(--muted); font-size: 12px; }
 .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 28px 0 36px; }
 .stat { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; box-shadow: var(--shadow); }
 .stat .value { display: block; font-size: 30px; font-weight: 650; line-height: 1.1; font-variant-numeric: tabular-nums; }
@@ -510,6 +511,14 @@ const sinceSection = (since) => {
     </section>`;
 };
 
+// The machine panels are opt-in, and an empty "last mentioned" cell otherwise reads as a
+// fact about the workspace. Name the flags that were not used, so "—" cannot be mistaken
+// for "never used".
+const scanNote = (stale, links) => {
+  const omitted = [!stale && "transcripts (--usage)", !links && "harness links (--links)"].filter(Boolean);
+  return omitted.length ? `<p class="scan-note">Not scanned: ${omitted.join(" and ")}.</p>` : "";
+};
+
 const catalogueSection = (catalogue) => {
   const types = [...new Set(catalogue.map((row) => row.type))].sort();
   return `
@@ -599,6 +608,8 @@ export function render(data, { layout = "signal" } = {}) {
   </div>
   <p class="meta">${stats.assets} assets · ${stats.problems} problems · ${stats.harnesses} harnesses</p>
 </header>
+
+${scanNote(stale, links)}
 
 <div class="stats">
   <div class="stat"><span class="value">${stats.assets}</span><span class="label">assets</span></div>

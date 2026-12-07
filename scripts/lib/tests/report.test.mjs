@@ -195,6 +195,12 @@ test("a baseline diff is drawn as deltas and the names that moved", () => {
   assert.match(html, /New findings \(1\)/);
 });
 
+test("the page says which machine panels were not scanned", () => {
+  assert.match(render(data()), /Not scanned: transcripts \(--usage\) and harness links \(--links\)\./);
+  const scanned = render(data({ stale: { days: 90, rows: [] }, links: [] }));
+  assert.doesNotMatch(scanned, /Not scanned/);
+});
+
 test("the page is announced to assistive tech and prints as a document", () => {
   const html = render(data());
   assert.match(html, /aria-sort="none"/);
