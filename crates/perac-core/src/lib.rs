@@ -9,9 +9,11 @@ pub mod evals;
 pub mod evolve;
 pub mod guide;
 pub mod harness;
+pub mod import;
 pub mod index;
 pub mod link_state;
 pub mod mcp;
+pub mod pack;
 pub mod plugins;
 pub mod profiles;
 pub mod provider;
@@ -45,8 +47,13 @@ pub use guide::{
 pub use harness::{
     HarnessAdapter, HarnessKind, McpCheckState, McpRegistrationStatus, McpServerSpec,
 };
+pub use import::{ImportOptions, ImportReport, ImportedAssetPreview, run_import};
 pub use index::{IndexRow, IndexTable, Status};
 pub use link_state::LinkStatus;
+pub use pack::{
+    PACK_VERSION, PackAsset, PackExportOptions, PackFile, PeracPack, export_pack,
+    load_and_verify_pack,
+};
 pub use plugins::PluginBundle;
 pub use profiles::Profile;
 pub use provider::{
