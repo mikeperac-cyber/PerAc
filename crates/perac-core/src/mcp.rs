@@ -22,6 +22,8 @@ const DEFAULT_FIND_LIMIT: usize = 5;
 const MAX_FIND_LIMIT: usize = 50;
 const DEFAULT_RECOMMEND_LIMIT: usize = 5;
 const MAX_RECOMMEND_LIMIT: usize = 20;
+const DEFAULT_RESOLVE_LIMIT: usize = 3;
+const MAX_RESOLVE_LIMIT: usize = 10;
 const DEFAULT_STALE_DAYS: u64 = 90;
 const DEFAULT_THRESHOLD: f64 = 0.5;
 const DEFAULT_CHANGELOG_LIMIT: usize = 10;
@@ -54,10 +56,31 @@ struct CommitEntry {
     subject: String,
 }
 
+#[derive(Debug, Serialize)]
+struct ResolvedSkillMatch {
+    path: String,
+    #[serde(rename = "type")]
+    asset_type: AssetType,
+    name: String,
+    description: String,
+    confidence: f64,
+    matched_terms: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct ResolveSkillResponse {
+    query: String,
+    matches: Vec<ResolvedSkillMatch>,
+    workflow: Vec<crate::WorkflowStep>,
+    ambiguity_warning: Option<String>,
+}
+
 /// Serves newline-delimited JSON-RPC 2.0 MCP requests over `reader` and `writer` until EOF.
 ///
-/// Only the 8 read-only PerAc catalogue, audit, and guidance tools are exposed. Every response line is
-/// flushed immediately so live stdio clients never deadlock.
+/// Only the 9 read-only PerAc catalogue, audit, resolution, and guidance tools are exposed. Every
+/// response line is flushed immediately so live stdio clients never deadlock.
 pub fn serve_stdio<R: BufRead, W: Write>(
     ws: &Workspace,
     mut reader: R,
@@ -173,6 +196,7 @@ fn handle_tools_call(ws: &Workspace, req_id: Value, params: Option<&Value>) -> V
         "audit_workspace" => call_audit_workspace(ws),
         "guide_workspace" => call_guide_workspace(ws, args),
         "recommend_workflow" => call_recommend_workflow(ws, args),
+        "resolve_skill" => call_resolve_skill(ws, args),
         _ => tool_raw_error(format!("unknown tool: {name}")),
     };
     ok_response(req_id, result)
@@ -614,6 +638,71 @@ fn call_recommend_workflow(ws: &Workspace, args: &Map<String, Value>) -> Value {
     }
 }
 
+fn call_resolve_skill(ws: &Workspace, args: &Map<String, Value>) -> Value {
+    let Some(query) = args.get("query").and_then(Value::as_str) else {
+        return tool_error("query is required and must be a string");
+    };
+    if query.trim().is_empty() {
+        return tool_error("query must not be empty");
+    }
+
+    let limit =
+        match parse_optional_limit(args.get("limit"), DEFAULT_RESOLVE_LIMIT, MAX_RESOLVE_LIMIT) {
+            Ok(limit) => limit,
+            Err(msg) => return tool_error(msg),
+        };
+
+    let include_body = match args.get("include_body") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return tool_error("include_body must be a boolean"),
+    };
+
+    let guidance = guide::recommend_for_task(ws, query, limit);
+    let mut matches = Vec::with_capacity(guidance.recommendations.len());
+
+    for rec in guidance.recommendations {
+        let body = if include_body {
+            let entry_rel = Catalog::entry_of(rec.asset_type, &rec.name);
+            let confined = match ws.confine(&entry_rel) {
+                Ok(path) => path,
+                Err(err) => return tool_error(err),
+            };
+            if let Err(msg) = ensure_canonical_in_asset_dir(ws, &confined, &rec.path) {
+                return tool_error(msg);
+            }
+            match fs::read_to_string(&confined) {
+                Ok(content) => Some(content),
+                Err(err) => return tool_error(format!("failed to read {}: {err}", rec.path)),
+            }
+        } else {
+            None
+        };
+
+        matches.push(ResolvedSkillMatch {
+            path: rec.path,
+            asset_type: rec.asset_type,
+            name: rec.name,
+            description: rec.description,
+            confidence: rec.confidence,
+            matched_terms: rec.matched_terms,
+            body,
+        });
+    }
+
+    let response = ResolveSkillResponse {
+        query: guidance.task,
+        matches,
+        workflow: guidance.workflow,
+        ambiguity_warning: guidance.ambiguity_warning,
+    };
+
+    match serde_json::to_string_pretty(&response) {
+        Ok(body) => tool_ok(body),
+        Err(err) => tool_error(err),
+    }
+}
+
 fn parse_optional_limit(val: Option<&Value>, default: usize, max: usize) -> Result<usize, String> {
     let Some(raw) = val else {
         return Ok(default);
@@ -782,6 +871,33 @@ fn tool_definitions() -> Value {
                     }
                 },
                 "required": ["task"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "resolve_skill",
+            "description": "Resolve the highest-matching active skills and agents for a task query and return their full confined markdown bodies and recommended workflow on demand.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Natural-language task or capability query to resolve matching skills or agents."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_RESOLVE_LIMIT,
+                        "default": DEFAULT_RESOLVE_LIMIT,
+                        "description": "Maximum number of matches to return (1-10, default 3)."
+                    },
+                    "include_body": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Whether to include the full markdown body of each matched skill or agent (default true)."
+                    }
+                },
+                "required": ["query"],
                 "additionalProperties": false
             }
         }

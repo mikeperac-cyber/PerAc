@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,9 +8,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::link_state::{
     LinkStatus, backup_path, bytes_hash, classify_link, create_link, is_link_or_junction,
-    is_windows_privilege_error, remove_link_only,
+    is_windows_privilege_error, normalize_link_target, remove_link_only, target_inside_workspace,
+    tree_hash,
 };
-use crate::sync::SyncAction;
+use crate::sync::{
+    LAZY_ROUTER_DESCRIPTION, LAZY_ROUTER_REL_DIR, LAZY_ROUTER_REL_SKILL_MD, LAZY_ROUTER_SKILL_NAME,
+    SyncAction, render_lazy_router_skill_md,
+};
 use crate::{AssetType, Catalog, PeracError, Workspace, parse_frontmatter};
 
 pub use crate::HARNESS_NAMES;
@@ -269,6 +273,37 @@ pub fn render_copilot_agent(name: &str, description: &str, body: &str) -> String
     format!("---\nname: {name}\ndescription: {quoted_desc}\n---\n\n{clean_body}\n")
 }
 
+/// Renders generated rule/instruction content from raw markdown for a generated-rule harness,
+/// or `None` when `kind` is link-based or `asset_type` has no generated output.
+pub(crate) fn render_generated_content(
+    kind: HarnessKind,
+    asset_type: AssetType,
+    name: &str,
+    raw: &str,
+) -> Option<String> {
+    if !kind.uses_generated_rules() || !matches!(asset_type, AssetType::Skill | AssetType::Agent) {
+        return None;
+    }
+    let desc = parse_frontmatter(raw)
+        .and_then(|fm| fm.get("description").cloned())
+        .unwrap_or_default();
+
+    let rendered = match kind {
+        HarnessKind::Cursor => render_cursor_mdc(&desc, raw),
+        HarnessKind::Windsurf => render_windsurf_rule(&desc, raw),
+        HarnessKind::Cline => render_cline_rule(&desc, raw),
+        HarnessKind::Copilot => match asset_type {
+            AssetType::Skill => render_copilot_instruction(&desc, raw),
+            AssetType::Agent => render_copilot_agent(name, &desc, raw),
+            AssetType::Mcp | AssetType::Plugin => return None,
+        },
+        HarnessKind::Claude | HarnessKind::Codex | HarnessKind::Gemini | HarnessKind::OpenCode => {
+            return None;
+        }
+    };
+    Some(rendered)
+}
+
 /// Computes the expected generated rule/instruction file content for a generated-rule harness,
 /// or `Ok(None)` when `kind` is link-based or `asset_type` has no generated output.
 pub(crate) fn render_generated_asset(
@@ -283,24 +318,7 @@ pub(crate) fn render_generated_asset(
     let entry_rel = Catalog::entry_of(asset_type, name);
     let entry_path = ws.confine(&entry_rel)?;
     let raw = fs::read_to_string(entry_path)?;
-    let desc = parse_frontmatter(&raw)
-        .and_then(|fm| fm.get("description").cloned())
-        .unwrap_or_default();
-
-    let rendered = match kind {
-        HarnessKind::Cursor => render_cursor_mdc(&desc, &raw),
-        HarnessKind::Windsurf => render_windsurf_rule(&desc, &raw),
-        HarnessKind::Cline => render_cline_rule(&desc, &raw),
-        HarnessKind::Copilot => match asset_type {
-            AssetType::Skill => render_copilot_instruction(&desc, &raw),
-            AssetType::Agent => render_copilot_agent(name, &desc, &raw),
-            AssetType::Mcp | AssetType::Plugin => return Ok(None),
-        },
-        HarnessKind::Claude | HarnessKind::Codex | HarnessKind::Gemini | HarnessKind::OpenCode => {
-            return Ok(None);
-        }
-    };
-    Ok(Some(rendered))
+    Ok(render_generated_content(kind, asset_type, name, &raw))
 }
 
 fn quoted_one_line_desc(description: &str) -> String {
@@ -723,24 +741,41 @@ fn sync_link_asset(
     let repo_path = ws.confine(&asset_path)?;
     let is_dir = asset_type == AssetType::Skill;
     let state = classify_link(ws, &dest, &repo_path);
+    sync_link_target(
+        kind,
+        &asset_path,
+        &repo_path,
+        &dest,
+        is_dir,
+        force,
+        copy_only,
+        apply,
+        state,
+    )
+}
 
+#[allow(clippy::too_many_arguments)]
+fn sync_link_target(
+    kind: HarnessKind,
+    asset_path: &str,
+    repo_path: &Path,
+    dest: &Path,
+    is_dir: bool,
+    force: bool,
+    copy_only: bool,
+    apply: bool,
+    state: LinkStatus,
+) -> Result<SyncAction, PeracError> {
     if copy_only {
         return sync_copy_only_asset(
-            kind,
-            &asset_path,
-            &repo_path,
-            &dest,
-            is_dir,
-            force,
-            apply,
-            state,
+            kind, asset_path, repo_path, dest, is_dir, force, apply, state,
         );
     }
 
     if !apply {
         let planned = match state {
             LinkStatus::Linked { .. } => {
-                if force && !points_to_exact_repo_path(&dest, &repo_path) {
+                if force && !points_to_exact_repo_path(dest, repo_path) {
                     "would re-link"
                 } else {
                     "skip (linked)"
@@ -773,7 +808,7 @@ fn sync_link_asset(
         };
         return Ok(SyncAction {
             harness: kind,
-            asset: asset_path,
+            asset: asset_path.to_string(),
             action: planned.to_string(),
             applied: false,
             backup: None,
@@ -783,36 +818,36 @@ fn sync_link_asset(
     let mut backup = None;
     let action = match state {
         LinkStatus::Linked { .. } => {
-            if force && !points_to_exact_repo_path(&dest, &repo_path) {
-                remove_link_only(&dest)?;
-                create_or_fallback_copy(&repo_path, &dest, is_dir, "re-linked")?
+            if force && !points_to_exact_repo_path(dest, repo_path) {
+                remove_link_only(dest)?;
+                create_or_fallback_copy(repo_path, dest, is_dir, "re-linked")?
             } else {
                 return Ok(SyncAction {
                     harness: kind,
-                    asset: asset_path,
+                    asset: asset_path.to_string(),
                     action: "skip (linked)".to_string(),
                     applied: false,
                     backup: None,
                 });
             }
         }
-        LinkStatus::Missing => create_or_fallback_copy(&repo_path, &dest, is_dir, "linked")?,
+        LinkStatus::Missing => create_or_fallback_copy(repo_path, dest, is_dir, "linked")?,
         LinkStatus::Dangling { .. } => {
-            remove_link_only(&dest)?;
-            create_or_fallback_copy(&repo_path, &dest, is_dir, "re-linked")?
+            remove_link_only(dest)?;
+            create_or_fallback_copy(repo_path, dest, is_dir, "re-linked")?
         }
         LinkStatus::Foreign { .. } => {
             if !force {
                 return Ok(SyncAction {
                     harness: kind,
-                    asset: asset_path,
+                    asset: asset_path.to_string(),
                     action: "skip (foreign link)".to_string(),
                     applied: false,
                     backup: None,
                 });
             }
-            remove_link_only(&dest)?;
-            create_or_fallback_copy(&repo_path, &dest, is_dir, "re-linked")?
+            remove_link_only(dest)?;
+            create_or_fallback_copy(repo_path, dest, is_dir, "re-linked")?
         }
         LinkStatus::Copy { drifted } => {
             if !force {
@@ -823,21 +858,21 @@ fn sync_link_asset(
                 };
                 return Ok(SyncAction {
                     harness: kind,
-                    asset: asset_path,
+                    asset: asset_path.to_string(),
                     action: msg.to_string(),
                     applied: false,
                     backup: None,
                 });
             }
-            let bak = backup_path(&dest);
-            fs::rename(&dest, &bak)?;
+            let bak = backup_path(dest);
+            fs::rename(dest, &bak)?;
             backup = backup_file_name(&bak);
-            create_or_fallback_copy(&repo_path, &dest, is_dir, "linked")?
+            create_or_fallback_copy(repo_path, dest, is_dir, "linked")?
         }
         LinkStatus::Orphan => {
             return Ok(SyncAction {
                 harness: kind,
-                asset: asset_path,
+                asset: asset_path.to_string(),
                 action: "skip (orphan)".to_string(),
                 applied: false,
                 backup: None,
@@ -847,7 +882,7 @@ fn sync_link_asset(
 
     Ok(SyncAction {
         harness: kind,
-        asset: asset_path,
+        asset: asset_path.to_string(),
         action,
         applied: true,
         backup,
@@ -1042,18 +1077,24 @@ fn inspect_generated_asset(
     let Some(dest) = asset_dest_for(kind, base, asset_type, name) else {
         return LinkStatus::Missing;
     };
-    let meta = match fs::symlink_metadata(&dest) {
-        Ok(meta) => meta,
-        Err(_) => return LinkStatus::Missing,
-    };
+    if fs::symlink_metadata(&dest).is_err() {
+        return LinkStatus::Missing;
+    }
     let Ok(Some(expected)) = render_generated_asset(ws, kind, asset_type, name) else {
         return LinkStatus::Orphan;
     };
+    inspect_generated_content(&Catalog::path_of(asset_type, name), &dest, &expected)
+}
 
-    let Ok(actual) = fs::read(&dest) else {
-        if is_link_or_junction(&dest, &meta) {
+fn inspect_generated_content(asset_label: &str, dest: &Path, expected: &str) -> LinkStatus {
+    let Ok(meta) = fs::symlink_metadata(dest) else {
+        return LinkStatus::Missing;
+    };
+
+    let Ok(actual) = fs::read(dest) else {
+        if is_link_or_junction(dest, &meta) {
             return LinkStatus::Dangling {
-                target: Catalog::path_of(asset_type, name),
+                target: asset_label.to_string(),
             };
         }
         return LinkStatus::Copy { drifted: true };
@@ -1061,7 +1102,7 @@ fn inspect_generated_asset(
 
     if bytes_hash(&actual) == bytes_hash(expected.as_bytes()) {
         LinkStatus::Linked {
-            target: Catalog::path_of(asset_type, name),
+            target: asset_label.to_string(),
         }
     } else {
         LinkStatus::Copy { drifted: true }
@@ -1086,7 +1127,18 @@ fn sync_generated_asset(
     let expected = render_generated_asset(ws, kind, asset_type, name)?
         .ok_or_else(|| PeracError::Validation(format!("{kind} cannot render {asset_path}")))?;
     let status = inspect_generated_asset(kind, ws, base, asset_type, name);
+    sync_generated_content(kind, &asset_path, &dest, &expected, force, apply, status)
+}
 
+fn sync_generated_content(
+    kind: HarnessKind,
+    asset_path: &str,
+    dest: &Path,
+    expected: &str,
+    force: bool,
+    apply: bool,
+    status: LinkStatus,
+) -> Result<SyncAction, PeracError> {
     if !apply {
         let planned = match status {
             LinkStatus::Missing => "would write",
@@ -1102,7 +1154,7 @@ fn sync_generated_asset(
         };
         return Ok(SyncAction {
             harness: kind,
-            asset: asset_path,
+            asset: asset_path.to_string(),
             action: planned.to_string(),
             applied: false,
             backup: None,
@@ -1112,16 +1164,16 @@ fn sync_generated_asset(
     match status {
         LinkStatus::Linked { .. } => Ok(SyncAction {
             harness: kind,
-            asset: asset_path,
+            asset: asset_path.to_string(),
             action: "skip (up to date)".to_string(),
             applied: false,
             backup: None,
         }),
         LinkStatus::Missing => {
-            write_generated_file(&dest, &expected)?;
+            write_generated_file(dest, expected)?;
             Ok(SyncAction {
                 harness: kind,
-                asset: asset_path,
+                asset: asset_path.to_string(),
                 action: "written".to_string(),
                 applied: true,
                 backup: None,
@@ -1131,17 +1183,17 @@ fn sync_generated_asset(
             if !force {
                 return Ok(SyncAction {
                     harness: kind,
-                    asset: asset_path,
+                    asset: asset_path.to_string(),
                     action: "skip (drifted)".to_string(),
                     applied: false,
                     backup: None,
                 });
             }
-            let backup = backup_existing_dest(&dest)?;
-            write_generated_file(&dest, &expected)?;
+            let backup = backup_existing_dest(dest)?;
+            write_generated_file(dest, expected)?;
             Ok(SyncAction {
                 harness: kind,
-                asset: asset_path,
+                asset: asset_path.to_string(),
                 action: "updated".to_string(),
                 applied: true,
                 backup,
@@ -1149,12 +1201,410 @@ fn sync_generated_asset(
         }
         LinkStatus::Orphan => Ok(SyncAction {
             harness: kind,
-            asset: asset_path,
+            asset: asset_path.to_string(),
             action: "skip (orphan)".to_string(),
             applied: false,
             backup: None,
         }),
     }
+}
+
+/// Syncs or dry-run plans the compact `perac-router` lazy stub into `base` for `kind`.
+pub(crate) fn sync_lazy_router(
+    ws: &Workspace,
+    kind: HarnessKind,
+    base: &Path,
+    force: bool,
+    copy_only: bool,
+    apply: bool,
+) -> Result<SyncAction, PeracError> {
+    let asset_label = Catalog::path_of(AssetType::Skill, LAZY_ROUTER_SKILL_NAME);
+    let Some(dest) = asset_dest_for(kind, base, AssetType::Skill, LAZY_ROUTER_SKILL_NAME) else {
+        return Err(PeracError::Validation(format!(
+            "{kind} has no destination for {asset_label}"
+        )));
+    };
+    let raw_md = render_lazy_router_skill_md();
+
+    if kind.uses_generated_rules() {
+        let expected =
+            render_generated_content(kind, AssetType::Skill, LAZY_ROUTER_SKILL_NAME, &raw_md)
+                .ok_or_else(|| {
+                    PeracError::Validation(format!("{kind} cannot render {asset_label}"))
+                })?;
+        let status = inspect_generated_content(&asset_label, &dest, &expected);
+        return sync_generated_content(kind, &asset_label, &dest, &expected, force, apply, status);
+    }
+
+    let repo_path = ws.confine(LAZY_ROUTER_REL_DIR)?;
+    let state = if !apply && !repo_path.exists() {
+        inspect_dry_run_router_copy(ws, &dest, &repo_path, &raw_md)
+    } else {
+        classify_link(ws, &dest, &repo_path)
+    };
+    sync_link_target(
+        kind,
+        &asset_label,
+        &repo_path,
+        &dest,
+        true,
+        force,
+        copy_only,
+        apply,
+        state,
+    )
+}
+
+fn inspect_dry_run_router_copy(
+    ws: &Workspace,
+    dest: &Path,
+    repo_path: &Path,
+    raw_md: &str,
+) -> LinkStatus {
+    let Ok(meta) = fs::symlink_metadata(dest) else {
+        return LinkStatus::Missing;
+    };
+    if is_link_or_junction(dest, &meta) {
+        return classify_link(ws, dest, repo_path);
+    }
+    let skill_md = dest.join("SKILL.md");
+    let matches_md =
+        fs::read(&skill_md).is_ok_and(|bytes| bytes_hash(&bytes) == bytes_hash(raw_md.as_bytes()));
+    let entry_count = fs::read_dir(dest).ok().map(|it| it.count()).unwrap_or(0);
+    LinkStatus::Copy {
+        drifted: !(matches_md && entry_count == 1),
+    }
+}
+
+/// Checks whether `perac-router` exists in `base` and is validly linked, copied, or rendered
+/// from `<workspace>/.perac-generated/perac-router`.
+pub(crate) fn inspect_lazy_router(
+    ws: &Workspace,
+    kind: HarnessKind,
+    base: &Path,
+) -> Option<(PathBuf, LinkStatus)> {
+    let dest = asset_dest_for(kind, base, AssetType::Skill, LAZY_ROUTER_SKILL_NAME)?;
+    let meta = fs::symlink_metadata(&dest).ok()?;
+    let router_dir = ws.confine(LAZY_ROUTER_REL_DIR).ok()?;
+    let router_skill_md = ws.confine(LAZY_ROUTER_REL_SKILL_MD).ok()?;
+    if !router_skill_md.is_file() {
+        return None;
+    }
+
+    if kind.uses_generated_rules() {
+        if is_link_or_junction(&dest, &meta) || !meta.is_file() {
+            return None;
+        }
+        let raw_md = fs::read_to_string(&router_skill_md).ok()?;
+        let expected =
+            render_generated_content(kind, AssetType::Skill, LAZY_ROUTER_SKILL_NAME, &raw_md)?;
+        let actual = fs::read(&dest).ok()?;
+        if bytes_hash(&actual) == bytes_hash(expected.as_bytes()) {
+            return Some((
+                dest,
+                LinkStatus::Linked {
+                    target: LAZY_ROUTER_REL_SKILL_MD.to_string(),
+                },
+            ));
+        }
+        return None;
+    }
+
+    let status = classify_link(ws, &dest, &router_dir);
+    match &status {
+        LinkStatus::Linked { target } if target == LAZY_ROUTER_REL_DIR => Some((dest, status)),
+        LinkStatus::Copy { drifted: false } => Some((dest, status)),
+        _ => None,
+    }
+}
+
+/// Removes a PerAc-managed `perac-router` stub from `base` when syncing in `SyncMode::Full`.
+pub(crate) fn cleanup_lazy_router_if_present(
+    ws: &Workspace,
+    kind: HarnessKind,
+    base: &Path,
+    apply: bool,
+) -> Result<Option<SyncAction>, PeracError> {
+    let Some(dest) = asset_dest_for(kind, base, AssetType::Skill, LAZY_ROUTER_SKILL_NAME) else {
+        return Ok(None);
+    };
+    let Ok(meta) = fs::symlink_metadata(&dest) else {
+        return Ok(None);
+    };
+
+    let asset_label = Catalog::path_of(AssetType::Skill, LAZY_ROUTER_SKILL_NAME);
+    let is_link = is_link_or_junction(&dest, &meta);
+    let expected_raw = render_lazy_router_skill_md();
+
+    enum RouterCleanupKind {
+        Link,
+        ExactCopyOrGenerated { is_dir: bool },
+        ModifiedCopyOrGenerated,
+    }
+
+    let cleanup_kind = if is_link {
+        if link_points_into_workspace_or_router(ws, &dest) {
+            Some(RouterCleanupKind::Link)
+        } else {
+            None
+        }
+    } else if kind.uses_generated_rules() {
+        let expected = render_generated_content(
+            kind,
+            AssetType::Skill,
+            LAZY_ROUTER_SKILL_NAME,
+            &expected_raw,
+        );
+        let actual = fs::read_to_string(&dest).ok();
+        match (expected, actual) {
+            (Some(exp), Some(act)) if bytes_hash(act.as_bytes()) == bytes_hash(exp.as_bytes()) => {
+                Some(RouterCleanupKind::ExactCopyOrGenerated { is_dir: false })
+            }
+            (_, Some(act))
+                if act.contains(LAZY_ROUTER_DESCRIPTION)
+                    || act.contains("PerAc On-Demand Skill Router") =>
+            {
+                Some(RouterCleanupKind::ModifiedCopyOrGenerated)
+            }
+            _ => None,
+        }
+    } else if meta.is_dir() {
+        let actual_skill_md = fs::read_to_string(dest.join("SKILL.md")).ok();
+        let dir_entries = fs::read_dir(&dest).ok().map(|it| it.count()).unwrap_or(0);
+        match actual_skill_md {
+            Some(act)
+                if dir_entries == 1
+                    && bytes_hash(act.as_bytes()) == bytes_hash(expected_raw.as_bytes()) =>
+            {
+                Some(RouterCleanupKind::ExactCopyOrGenerated { is_dir: true })
+            }
+            Some(act)
+                if act.contains(LAZY_ROUTER_DESCRIPTION)
+                    || act.contains("PerAc On-Demand Skill Router") =>
+            {
+                Some(RouterCleanupKind::ModifiedCopyOrGenerated)
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    let Some(cleanup_kind) = cleanup_kind else {
+        return Ok(None);
+    };
+
+    if !apply {
+        return Ok(Some(SyncAction {
+            harness: kind,
+            asset: asset_label,
+            action: "would remove".to_string(),
+            applied: false,
+            backup: None,
+        }));
+    }
+
+    let backup = match cleanup_kind {
+        RouterCleanupKind::Link => {
+            remove_link_only(&dest)?;
+            None
+        }
+        RouterCleanupKind::ExactCopyOrGenerated { is_dir: true } => {
+            fs::remove_dir_all(&dest)?;
+            None
+        }
+        RouterCleanupKind::ExactCopyOrGenerated { is_dir: false } => {
+            fs::remove_file(&dest)?;
+            None
+        }
+        RouterCleanupKind::ModifiedCopyOrGenerated => backup_existing_dest(&dest)?,
+    };
+
+    Ok(Some(SyncAction {
+        harness: kind,
+        asset: asset_label,
+        action: "removed".to_string(),
+        applied: true,
+        backup,
+    }))
+}
+
+/// Removes stale PerAc-managed direct skill links/copies/generated rules when switching to
+/// `SyncMode::Lazy` with `force: true`, leaving `perac-router` and active agents intact.
+pub(crate) fn cleanup_stale_skills_for_lazy(
+    ws: &Workspace,
+    kind: HarnessKind,
+    base: &Path,
+    workspace_skills: &[String],
+    active_agent_dests: &BTreeSet<PathBuf>,
+    apply: bool,
+) -> Result<Vec<SyncAction>, PeracError> {
+    let mut actions = Vec::new();
+    let skill_names: BTreeSet<&str> = workspace_skills.iter().map(String::as_str).collect();
+
+    if !kind.uses_generated_rules() {
+        let skills_dir = base.join("skills");
+        let Ok(entries) = fs::read_dir(&skills_dir) else {
+            return Ok(actions);
+        };
+        let mut sorted: Vec<_> = entries.flatten().collect();
+        sorted.sort_by_key(|e| e.file_name());
+
+        for entry in sorted {
+            let file_name = entry.file_name();
+            let Some(name_str) = file_name.to_str() else {
+                continue;
+            };
+            if name_str.starts_with('.')
+                || name_str == "README.md"
+                || name_str == LAZY_ROUTER_SKILL_NAME
+            {
+                continue;
+            }
+            let full = entry.path();
+            if active_agent_dests.contains(&normalize_link_target(&full)) {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(&full) else {
+                continue;
+            };
+            let asset_label = Catalog::path_of(AssetType::Skill, name_str);
+
+            if is_link_or_junction(&full, &meta) {
+                if !link_points_into_workspace_or_router(ws, &full) {
+                    continue;
+                }
+                if !apply {
+                    actions.push(SyncAction {
+                        harness: kind,
+                        asset: asset_label,
+                        action: "would remove".to_string(),
+                        applied: false,
+                        backup: None,
+                    });
+                } else {
+                    remove_link_only(&full)?;
+                    actions.push(SyncAction {
+                        harness: kind,
+                        asset: asset_label,
+                        action: "removed".to_string(),
+                        applied: true,
+                        backup: None,
+                    });
+                }
+            } else if skill_names.contains(name_str) {
+                if !apply {
+                    actions.push(SyncAction {
+                        harness: kind,
+                        asset: asset_label,
+                        action: "would remove".to_string(),
+                        applied: false,
+                        backup: None,
+                    });
+                } else {
+                    let exact_copy = ws
+                        .confine(&asset_label)
+                        .ok()
+                        .and_then(|repo| Some(tree_hash(&full).ok()? == tree_hash(&repo).ok()?))
+                        .unwrap_or(false);
+                    let backup = if exact_copy {
+                        if meta.is_dir() {
+                            fs::remove_dir_all(&full)?;
+                        } else {
+                            fs::remove_file(&full)?;
+                        }
+                        None
+                    } else {
+                        backup_existing_dest(&full)?
+                    };
+                    actions.push(SyncAction {
+                        harness: kind,
+                        asset: asset_label,
+                        action: "removed".to_string(),
+                        applied: true,
+                        backup,
+                    });
+                }
+            }
+        }
+        return Ok(actions);
+    }
+
+    for skill_name in workspace_skills {
+        if skill_name == LAZY_ROUTER_SKILL_NAME {
+            continue;
+        }
+        let Some(dest) = asset_dest_for(kind, base, AssetType::Skill, skill_name) else {
+            continue;
+        };
+        if active_agent_dests.contains(&normalize_link_target(&dest)) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&dest) else {
+            continue;
+        };
+        let asset_label = Catalog::path_of(AssetType::Skill, skill_name);
+        if !apply {
+            actions.push(SyncAction {
+                harness: kind,
+                asset: asset_label,
+                action: "would remove".to_string(),
+                applied: false,
+                backup: None,
+            });
+            continue;
+        }
+
+        let backup = if is_link_or_junction(&dest, &meta) {
+            remove_link_only(&dest)?;
+            None
+        } else {
+            let exact_generated = render_generated_asset(ws, kind, AssetType::Skill, skill_name)
+                .ok()
+                .flatten()
+                .and_then(|exp| {
+                    let actual = fs::read(&dest).ok()?;
+                    Some(bytes_hash(&actual) == bytes_hash(exp.as_bytes()))
+                })
+                .unwrap_or(false);
+            if exact_generated {
+                fs::remove_file(&dest)?;
+                None
+            } else {
+                backup_existing_dest(&dest)?
+            }
+        };
+        actions.push(SyncAction {
+            harness: kind,
+            asset: asset_label,
+            action: "removed".to_string(),
+            applied: true,
+            backup,
+        });
+    }
+
+    Ok(actions)
+}
+
+fn link_points_into_workspace_or_router(ws: &Workspace, link_path: &Path) -> bool {
+    let Ok(raw_target) = fs::read_link(link_path) else {
+        return false;
+    };
+    let resolved = if raw_target.is_relative() {
+        link_path
+            .parent()
+            .map(|p| p.join(&raw_target))
+            .unwrap_or(raw_target)
+    } else {
+        raw_target
+    };
+    if target_inside_workspace(ws, &resolved) {
+        return true;
+    }
+    let norm = normalize_link_target(&resolved)
+        .to_string_lossy()
+        .replace('\\', "/");
+    norm.ends_with("/.perac-generated/perac-router")
 }
 
 pub(crate) fn write_generated_file(dest: &Path, content: &str) -> Result<(), PeracError> {

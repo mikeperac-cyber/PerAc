@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::sync::{LAZY_ROUTER_DESCRIPTION, LAZY_ROUTER_SKILL_NAME};
 use crate::{Asset, AssetType, Catalog, IndexTable, PeracError, Profile, Status, Workspace, text};
 
 /// Standing context budget record for a single skill or agent.
@@ -100,6 +101,20 @@ pub fn carried(items: &[BudgetItem]) -> Vec<BudgetItem> {
 /// Sums the token cost of `items`.
 pub fn total(items: &[BudgetItem]) -> usize {
     items.iter().map(|item| item.tokens).sum()
+}
+
+/// Estimates carried standing context tokens in Zero-Bloat Lazy Sync Mode:
+/// the `perac-router` stub description (~41 tokens) plus directly synced active agents.
+pub fn lazy_mode_tokens(active_items: &[BudgetItem]) -> usize {
+    let router_tokens = text::estimate_tokens(&format!(
+        "{LAZY_ROUTER_SKILL_NAME}: {LAZY_ROUTER_DESCRIPTION}"
+    ));
+    let agent_tokens: usize = active_items
+        .iter()
+        .filter(|item| item.asset_type == AssetType::Agent && item.status != Status::Deprecated)
+        .map(|item| item.tokens)
+        .sum();
+    router_tokens + agent_tokens
 }
 
 /// Summarizes carried asset counts and token totals across every profile in `ws`.

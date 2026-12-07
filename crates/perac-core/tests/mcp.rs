@@ -27,7 +27,7 @@ fn run_session(ws: &Workspace, requests: &[String]) -> Vec<Value> {
 }
 
 #[test]
-fn mcp_handshake_lists_eight_readonly_tools_and_enforces_path_confinement() {
+fn mcp_handshake_lists_nine_readonly_tools_and_enforces_path_confinement() {
     let ws = starter_workspace();
     let requests = vec![
         json!({
@@ -131,7 +131,7 @@ fn mcp_handshake_lists_eight_readonly_tools_and_enforces_path_confinement() {
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools should be an array");
-    assert_eq!(tools.len(), 8);
+    assert_eq!(tools.len(), 9);
     let expected_names = [
         "find_asset",
         "read_asset",
@@ -141,6 +141,7 @@ fn mcp_handshake_lists_eight_readonly_tools_and_enforces_path_confinement() {
         "audit_workspace",
         "guide_workspace",
         "recommend_workflow",
+        "resolve_skill",
     ];
     for expected in expected_names {
         let tool = tools
@@ -599,4 +600,170 @@ fn mcp_guide_workspace_and_recommend_workflow_return_guidance_and_validate_args(
     // 7. recommend_workflow rejects limit < 1
     assert_eq!(responses[6]["id"], json!(106));
     assert_eq!(responses[6]["result"]["isError"], json!(true));
+}
+
+#[test]
+fn mcp_resolve_skill_returns_ranked_skill_body_and_workflow() {
+    let ws = starter_workspace();
+    let requests = vec![
+        json!({
+            "jsonrpc": "2.0",
+            "id": 200,
+            "method": "tools/list"
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 201,
+            "method": "tools/call",
+            "params": {
+                "name": "resolve_skill",
+                "arguments": {
+                    "query": "security audit auth tokens",
+                    "include_body": true
+                }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 202,
+            "method": "tools/call",
+            "params": {
+                "name": "resolve_skill",
+                "arguments": {
+                    "query": "review a diff and write release notes",
+                    "limit": 2,
+                    "include_body": false
+                }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 203,
+            "method": "tools/call",
+            "params": {
+                "name": "resolve_skill",
+                "arguments": {
+                    "query": "   "
+                }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 204,
+            "method": "tools/call",
+            "params": {
+                "name": "resolve_skill",
+                "arguments": {
+                    "query": "review a diff",
+                    "limit": 0
+                }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 205,
+            "method": "tools/call",
+            "params": {
+                "name": "resolve_skill",
+                "arguments": {
+                    "query": "review a diff",
+                    "include_body": "yes"
+                }
+            }
+        })
+        .to_string(),
+    ];
+
+    let responses = run_session(&ws, &requests);
+    assert_eq!(responses.len(), 6);
+
+    // 1. tools/list reports 9 tools including resolve_skill
+    let tools = responses[0]["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 9);
+    assert!(tools.iter().any(|t| t["name"] == json!("resolve_skill")));
+
+    // 2. resolve_skill returns ranked matches with body when include_body is true
+    assert_eq!(responses[1]["id"], json!(201));
+    assert_ne!(responses[1]["result"]["isError"], json!(true));
+    let res1_text = responses[1]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    let res1: Value = serde_json::from_str(res1_text).unwrap();
+    assert_eq!(res1["query"], json!("security audit auth tokens"));
+    let matches1 = res1["matches"].as_array().unwrap();
+    assert!(!matches1.is_empty());
+    assert!(matches1.len() <= 3);
+    assert_eq!(matches1[0]["name"], json!("security-audit"));
+    assert_eq!(matches1[0]["path"], json!("skills/security-audit"));
+    assert_eq!(matches1[0]["type"], json!("skill"));
+    assert!(matches1[0]["confidence"].as_f64().unwrap_or(0.0) > 0.0);
+    assert!(!matches1[0]["matched_terms"].as_array().unwrap().is_empty());
+    let body = matches1[0]["body"].as_str().expect("body must be included");
+    assert!(body.contains("name: security-audit"));
+    assert!(res1["workflow"].is_array());
+
+    // 3. include_body: false omits body and respects limit: 2, returns workflow
+    assert_eq!(responses[2]["id"], json!(202));
+    assert_ne!(responses[2]["result"]["isError"], json!(true));
+    let res2: Value = serde_json::from_str(
+        responses[2]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let matches2 = res2["matches"].as_array().unwrap();
+    assert!(!matches2.is_empty());
+    assert!(matches2.len() <= 2);
+    assert!(matches2[0].get("body").is_none());
+    assert!(res2["workflow"].as_array().unwrap().len() >= 2);
+
+    // 4-6. Validation errors
+    assert_eq!(responses[3]["result"]["isError"], json!(true));
+    assert_eq!(responses[4]["result"]["isError"], json!(true));
+    assert_eq!(responses[5]["result"]["isError"], json!(true));
+
+    // 7. resolve_skill also returns agent bodies on demand
+    let agent_res = run_session(
+        &ws,
+        &[json!({
+            "jsonrpc": "2.0",
+            "id": 206,
+            "method": "tools/call",
+            "params": {
+                "name": "resolve_skill",
+                "arguments": {
+                    "query": "security reviewer adversarial inspection",
+                    "limit": 3,
+                    "include_body": true
+                }
+            }
+        })
+        .to_string()],
+    );
+    assert_eq!(agent_res.len(), 1);
+    assert_ne!(agent_res[0]["result"]["isError"], json!(true));
+    let agent_json: Value = serde_json::from_str(
+        agent_res[0]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let agent_match = agent_json["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == json!("security-reviewer"))
+        .expect("security-reviewer agent should be matched");
+    assert_eq!(agent_match["type"], json!("agent"));
+    assert!(
+        agent_match["body"]
+            .as_str()
+            .unwrap_or("")
+            .contains("name: security-reviewer")
+    );
 }

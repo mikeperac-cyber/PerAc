@@ -16,6 +16,7 @@ pub mod mcp;
 pub mod pack;
 pub mod plugins;
 pub mod profiles;
+pub mod project;
 pub mod provider;
 pub mod prune;
 pub mod route;
@@ -56,6 +57,7 @@ pub use pack::{
 };
 pub use plugins::PluginBundle;
 pub use profiles::Profile;
+pub use project::{ProjectManifest, ProjectSyncReport, StackDetection};
 pub use provider::{
     GenerateRequest, LlmProvider, OllamaProvider, OpenAiCompatProvider, ProviderKind,
     create_provider,
@@ -66,7 +68,7 @@ pub use scaffold::{ScaffoldOptions, ScaffoldResult};
 pub use starter::{
     HookConfigReport, InitResult, configure_git_hook, init_workspace, init_workspace_detailed,
 };
-pub use sync::{SyncAction, SyncOptions, SyncReport};
+pub use sync::{SyncAction, SyncMode, SyncOptions, SyncReport};
 pub use usage::{UsageOptions, UsageRow, UsageScan, UsageSource};
 pub use workspace::{HARNESS_NAMES, Workspace, parse_frontmatter};
 

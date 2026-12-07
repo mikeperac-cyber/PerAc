@@ -2,12 +2,16 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use perac_core::budget;
 use perac_core::doctor::{self, DoctorOptions};
 use perac_core::guide::{self, GuideOptions};
 use perac_core::harness::{self, HarnessKind, HarnessScope, McpCheckState, McpServerSpec};
 use perac_core::link_state::LinkStatus;
+use perac_core::project::{self, ProjectManifest};
 use perac_core::starter;
-use perac_core::sync::{self, SyncOptions};
+use perac_core::sync::{
+    self, LAZY_ROUTER_DESCRIPTION, LAZY_ROUTER_SKILL_NAME, SyncMode, SyncOptions,
+};
 use perac_core::usage::{self, UsageOptions, UsageSource};
 use perac_core::{AssetType, Workspace, parse_frontmatter};
 
@@ -139,6 +143,7 @@ fn eight_harnesses_sync_mcp_and_doctor_verify_all_four_new_adapters() {
             copy_only: false,
             force: false,
             apply: false,
+            ..Default::default()
         },
     )
     .expect("dry-run sync should succeed");
@@ -164,6 +169,7 @@ fn eight_harnesses_sync_mcp_and_doctor_verify_all_four_new_adapters() {
             copy_only: false,
             force: false,
             apply: true,
+            ..Default::default()
         },
     )
     .expect("apply sync across new four adapters should succeed");
@@ -635,4 +641,489 @@ fn sync_and_doctor_default_targets_ignore_uninstalled_harnesses() {
         );
         assert_eq!(scan.unsupported_sources, vec![raw.to_string()]);
     }
+}
+
+#[test]
+fn lazy_mode_syncs_router_stub_keeps_agents_and_passes_doctor() {
+    let (_ws_dir, ws) = setup_eight_harness_workspace();
+    let harness_root = tempfile::tempdir().unwrap();
+    let bases = make_eight_harness_bases(harness_root.path());
+    for kind in HarnessKind::ALL {
+        fs::create_dir_all(&bases[&kind]).unwrap();
+    }
+
+    // Seed with Full mode first so we test cleanup of stale skills during Lazy mode --force.
+    sync::plan_and_apply(
+        &ws,
+        &SyncOptions {
+            targets: HarnessKind::ALL.to_vec(),
+            base_overrides: bases.clone(),
+            mode: SyncMode::Full,
+            apply: true,
+            ..Default::default()
+        },
+    )
+    .expect("initial full sync should succeed");
+    assert!(
+        bases[&HarnessKind::Claude]
+            .join("skills/librarian")
+            .exists()
+    );
+    assert!(
+        bases[&HarnessKind::Cursor]
+            .join("rules/librarian.mdc")
+            .is_file()
+    );
+
+    // 1. Dry-run Lazy Mode must not create `.perac-generated` or mutate harnesses.
+    let lazy_dry = sync::plan_and_apply(
+        &ws,
+        &SyncOptions {
+            targets: HarnessKind::ALL.to_vec(),
+            base_overrides: bases.clone(),
+            mode: SyncMode::Lazy,
+            force: true,
+            apply: false,
+            ..Default::default()
+        },
+    )
+    .expect("lazy dry-run should succeed");
+    assert!(!lazy_dry.apply);
+    assert!(lazy_dry.actions.iter().all(|a| !a.applied));
+    assert!(
+        !ws.root().join(".perac-generated").exists(),
+        "dry-run lazy sync must not create .perac-generated"
+    );
+    assert!(
+        bases[&HarnessKind::Claude]
+            .join("skills/librarian")
+            .exists()
+    );
+    assert!(
+        !bases[&HarnessKind::Claude]
+            .join("skills/perac-router")
+            .exists()
+    );
+
+    // 2. Apply Lazy Mode with `force: true` and empty `mcp_servers` (auto-registers built-in `perac` MCP).
+    let lazy_applied = sync::plan_and_apply(
+        &ws,
+        &SyncOptions {
+            targets: HarnessKind::ALL.to_vec(),
+            base_overrides: bases.clone(),
+            mode: SyncMode::Lazy,
+            force: true,
+            apply: true,
+            ..Default::default()
+        },
+    )
+    .expect("lazy apply should succeed");
+    assert!(lazy_applied.apply);
+
+    let generated_skill = ws.root().join(".perac-generated/perac-router/SKILL.md");
+    assert!(generated_skill.is_file());
+    let generated_fm =
+        parse_frontmatter(&fs::read_to_string(&generated_skill).unwrap()).expect("router fm");
+    assert_eq!(generated_fm["name"], LAZY_ROUTER_SKILL_NAME);
+    assert_eq!(generated_fm["description"], LAZY_ROUTER_DESCRIPTION);
+
+    // Verify token savings via budget::lazy_mode_tokens.
+    let active_items = budget::carried(&budget::measure(&ws));
+    let full_tokens = budget::total(&active_items);
+    let lazy_tokens = budget::lazy_mode_tokens(&active_items);
+    assert!(
+        full_tokens > 700,
+        "expected full tokens > 700, got {full_tokens}"
+    );
+    assert!(
+        lazy_tokens < 250,
+        "expected lazy tokens < 250, got {lazy_tokens}"
+    );
+
+    // Verify link-based harnesses: only `perac-router` for skills, agents kept, `perac` MCP registered.
+    for kind in [
+        HarnessKind::Claude,
+        HarnessKind::Codex,
+        HarnessKind::Gemini,
+        HarnessKind::OpenCode,
+    ] {
+        let base = &bases[&kind];
+        let router_dest = base.join("skills/perac-router");
+        assert!(router_dest.join("SKILL.md").is_file());
+        assert!(is_link_or_reparse(&router_dest));
+        assert!(
+            !base.join("skills/librarian").exists(),
+            "{kind} stale skill should be removed in lazy --force"
+        );
+        assert!(
+            !base.join("skills/code-review").exists(),
+            "{kind} stale skill should be removed in lazy --force"
+        );
+        assert!(
+            base.join("agents/cross-helper.md").exists(),
+            "{kind} cross-helper agent must stay synced"
+        );
+        if kind != HarnessKind::OpenCode {
+            assert!(
+                base.join("agents/security-reviewer.md").exists(),
+                "{kind} security-reviewer agent must stay synced"
+            );
+        }
+        if kind == HarnessKind::Claude {
+            assert!(
+                base.join("agents/asset-auditor.md").exists(),
+                "claude asset-auditor agent must stay synced"
+            );
+        }
+        assert_eq!(
+            harness::adapter(kind).inspect_mcp(base, "perac"),
+            McpCheckState::Registered,
+            "{kind} must auto-register perac MCP in lazy mode"
+        );
+    }
+
+    // Verify generated-rule harnesses: only `perac-router` rule/instruction for skills, agents kept, MCP registered.
+    assert!(
+        bases[&HarnessKind::Cursor]
+            .join("rules/perac-router.mdc")
+            .is_file()
+    );
+    assert!(
+        !bases[&HarnessKind::Cursor]
+            .join("rules/librarian.mdc")
+            .exists()
+    );
+    assert!(
+        bases[&HarnessKind::Cursor]
+            .join("rules/agent-security-reviewer.mdc")
+            .is_file()
+    );
+    assert!(
+        bases[&HarnessKind::Cursor]
+            .join("rules/agent-cross-helper.mdc")
+            .is_file()
+    );
+    assert!(
+        bases[&HarnessKind::Windsurf]
+            .join("rules/perac-router.md")
+            .is_file()
+    );
+    assert!(
+        !bases[&HarnessKind::Windsurf]
+            .join("rules/librarian.md")
+            .exists()
+    );
+    assert!(
+        bases[&HarnessKind::Windsurf]
+            .join("rules/agent-cross-helper.md")
+            .is_file()
+    );
+    assert!(
+        bases[&HarnessKind::Cline]
+            .join("rules/perac-router.md")
+            .is_file()
+    );
+    assert!(
+        !bases[&HarnessKind::Cline]
+            .join("rules/librarian.md")
+            .exists()
+    );
+    assert!(
+        bases[&HarnessKind::Copilot]
+            .join("instructions/perac-router.instructions.md")
+            .is_file()
+    );
+    assert!(
+        !bases[&HarnessKind::Copilot]
+            .join("instructions/librarian.instructions.md")
+            .exists()
+    );
+    assert!(
+        bases[&HarnessKind::Copilot]
+            .join("agents/cross-helper.agent.md")
+            .is_file()
+    );
+
+    // 3. Stateless doctor audit detects Lazy Mode without explicit flags or missing-skill errors.
+    let doc_lazy = doctor::audit(
+        &ws,
+        &DoctorOptions {
+            targets: HarnessKind::ALL.to_vec(),
+            base_overrides: bases.clone(),
+            expected_mcps: Vec::new(),
+            fix: false,
+            apply: false,
+        },
+    )
+    .expect("doctor audit in lazy mode should succeed");
+    assert!(doc_lazy.ok, "doctor lazy errors: {:?}", doc_lazy.errors);
+    for h in &doc_lazy.per_harness {
+        assert!(h.present);
+        assert_eq!(h.sync_mode, SyncMode::Lazy, "{} must be Lazy", h.target);
+        assert_eq!(h.missing, 0, "{} missing", h.target);
+        assert_eq!(h.orphan, 0, "{} orphan", h.target);
+        assert_eq!(h.dangling, 0, "{} dangling", h.target);
+        assert_eq!(h.drifted, 0, "{} drifted", h.target);
+        assert_eq!(h.foreign, 0, "{} foreign", h.target);
+    }
+
+    let guide_lazy = guide::diagnose(
+        &ws,
+        &GuideOptions {
+            base_overrides: bases.clone(),
+            include_usage: false,
+            ..Default::default()
+        },
+    )
+    .expect("guide diagnose in lazy mode should succeed");
+    let wiring = guide_lazy
+        .pillars
+        .iter()
+        .find(|p| p.pillar == "Wiring")
+        .unwrap();
+    assert_eq!(
+        wiring.score, 20,
+        "Wiring pillar penalized in lazy mode: {wiring:?}"
+    );
+
+    // 4. Dry-run switch back to Full mode plans removal of `perac-router`, then apply cleans it up.
+    let full_dry = sync::plan_and_apply(
+        &ws,
+        &SyncOptions {
+            targets: HarnessKind::ALL.to_vec(),
+            base_overrides: bases.clone(),
+            mode: SyncMode::Full,
+            apply: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        full_dry
+            .actions
+            .iter()
+            .any(|a| a.asset == "skills/perac-router" && a.action == "would remove" && !a.applied)
+    );
+    assert!(
+        bases[&HarnessKind::Claude]
+            .join("skills/perac-router")
+            .exists()
+    );
+
+    sync::plan_and_apply(
+        &ws,
+        &SyncOptions {
+            targets: HarnessKind::ALL.to_vec(),
+            base_overrides: bases.clone(),
+            mode: SyncMode::Full,
+            apply: true,
+            ..Default::default()
+        },
+    )
+    .expect("switching back to full mode should succeed");
+
+    for kind in HarnessKind::ALL {
+        let dest = harness::adapter(kind)
+            .asset_dest(
+                &bases[&kind],
+                AssetType::Skill,
+                LAZY_ROUTER_SKILL_NAME,
+                false,
+            )
+            .unwrap();
+        assert!(
+            fs::symlink_metadata(&dest).is_err(),
+            "{kind} perac-router should be removed in Full mode"
+        );
+    }
+
+    let doc_full = doctor::audit(
+        &ws,
+        &DoctorOptions {
+            targets: HarnessKind::ALL.to_vec(),
+            base_overrides: bases,
+            expected_mcps: vec!["perac".to_string()],
+            fix: false,
+            apply: false,
+        },
+    )
+    .unwrap();
+    assert!(doc_full.ok, "doctor full errors: {:?}", doc_full.errors);
+    for h in &doc_full.per_harness {
+        assert_eq!(h.sync_mode, SyncMode::Full);
+        assert_eq!(h.orphan, 0);
+        assert_eq!(h.missing, 0);
+    }
+}
+
+#[test]
+fn project_detect_init_and_sync_materialize_portable_repo_overlay() {
+    let (_ws_dir, ws) = setup_eight_harness_workspace();
+    let repo_parent = tempfile::tempdir().unwrap();
+    let proj_dir = repo_parent.path().join("my-app");
+    fs::create_dir_all(proj_dir.join(".git")).unwrap();
+    fs::create_dir_all(proj_dir.join(".github/workflows")).unwrap();
+    fs::create_dir_all(proj_dir.join("crates/core")).unwrap();
+    fs::write(
+        proj_dir.join("Cargo.toml"),
+        "[package]\nname = \"my-app\"\n",
+    )
+    .unwrap();
+    fs::write(proj_dir.join("package.json"), "{\"name\":\"my-app\"}\n").unwrap();
+    fs::write(proj_dir.join("Dockerfile"), "FROM rust:1.85\n").unwrap();
+
+    // 1. Stack detection.
+    let stack = project::detect_stack(&proj_dir, &ws);
+    for expected in ["rust", "typescript-node", "docker", "github-actions"] {
+        assert!(
+            stack.detected_stacks.contains(&expected.to_string()),
+            "missing stack {expected} in {:?}",
+            stack.detected_stacks
+        );
+    }
+    assert!(stack.recommended_profile.is_some());
+    assert!(!stack.recommended_plugins.is_empty());
+    assert!(!stack.recommended_skills.is_empty());
+
+    // 2. Dry-run init_project does not write perac.toml; invalid version is rejected.
+    let bad_manifest = ProjectManifest {
+        version: 2,
+        workspace: None,
+        profile: Some("core-minimal".to_string()),
+        plugins: vec!["quality-guard".to_string()],
+        harnesses: vec![HarnessKind::Claude],
+        sync_mode: SyncMode::Lazy,
+        budget_max: Some(300),
+        guardrails: None,
+    };
+    assert!(project::init_project(&proj_dir, &ws, &bad_manifest, false).is_err());
+
+    // Add a plugin referencing `mcp/sqlite` so we verify profile + multi-plugin + workspace MCP union.
+    fs::create_dir_all(ws.root().join("plugins/sqlite-tools")).unwrap();
+    fs::write(
+        ws.root().join("plugins/sqlite-tools/plugin.json"),
+        r#"{"name":"sqlite-tools","version":"1.0.0","description":"SQLite MCP bundle","harnesses":["claude","cursor","opencode"],"skills":[],"agents":[],"mcp":["mcp/sqlite"]}"#,
+    )
+    .unwrap();
+
+    let lazy_manifest = ProjectManifest {
+        version: 1,
+        workspace: None,
+        profile: Some("core-minimal".to_string()),
+        plugins: vec!["quality-guard".to_string(), "sqlite-tools".to_string()],
+        harnesses: vec![
+            HarnessKind::Claude,
+            HarnessKind::Cursor,
+            HarnessKind::OpenCode,
+        ],
+        sync_mode: SyncMode::Lazy,
+        budget_max: Some(300),
+        guardrails: Some("policies/guardrails.toml".to_string()),
+    };
+    let (manifest_path, rendered_toml, wrote_dry) =
+        project::init_project(&proj_dir, &ws, &lazy_manifest, false).unwrap();
+    assert_eq!(manifest_path, proj_dir.join("perac.toml"));
+    assert!(!wrote_dry);
+    assert!(!manifest_path.exists());
+    assert!(rendered_toml.contains("sync_mode = \"lazy\""));
+
+    let (_, _, wrote_live) = project::init_project(&proj_dir, &ws, &lazy_manifest, true).unwrap();
+    assert!(wrote_live);
+    assert!(manifest_path.is_file());
+    assert_eq!(
+        project::load_manifest(&proj_dir).unwrap(),
+        Some(lazy_manifest.clone())
+    );
+
+    // Upward discovery from nested subdir finds proj_dir; stops at `.git` root of isolated child repo.
+    let (found_dir, found_manifest) =
+        project::find_project_manifest(&proj_dir.join("crates/core")).expect("find manifest");
+    assert_eq!(found_dir, proj_dir);
+    assert_eq!(found_manifest, lazy_manifest);
+
+    let isolated_repo = repo_parent.path().join("outer/inner");
+    fs::create_dir_all(isolated_repo.join(".git")).unwrap();
+    fs::create_dir_all(isolated_repo.join("sub")).unwrap();
+    // Place perac.toml ABOVE `.git` root — upward search from `inner/sub` must stop at `inner/.git`!
+    fs::write(
+        repo_parent.path().join("outer/perac.toml"),
+        "version = 1\nsync_mode = \"full\"\n",
+    )
+    .unwrap();
+    assert!(project::find_project_manifest(&isolated_repo.join("sub")).is_none());
+
+    // 3. Dry-run project sync never writes project harness directories; computes full vs carried tokens.
+    let dry_proj = project::sync_project(&ws, &proj_dir, false, false).unwrap();
+    assert_eq!(dry_proj.sync_mode, SyncMode::Lazy);
+    assert!(!dry_proj.sync.apply);
+    assert!(dry_proj.full_tokens > 300);
+    assert!(dry_proj.carried_tokens < 250);
+    assert!(dry_proj.budget_ok);
+    assert!(!proj_dir.join(".claude").exists());
+    assert!(!proj_dir.join(".mcp.json").exists());
+
+    // 4. Live project sync materializes portable non-symlink files and project-scoped MCP configs.
+    let live_proj = project::sync_project(&ws, &proj_dir, true, false).unwrap();
+    assert!(live_proj.sync.apply);
+    assert!(live_proj.budget_ok);
+
+    let claude_router = proj_dir.join(".claude/skills/perac-router");
+    let claude_agent = proj_dir.join(".claude/agents/security-reviewer.md");
+    assert!(claude_router.join("SKILL.md").is_file());
+    assert!(claude_agent.is_file());
+    assert!(!is_link_or_reparse(&claude_router));
+    assert!(!is_link_or_reparse(&claude_agent));
+
+    let mcp_json_path = proj_dir.join(".mcp.json");
+    assert!(mcp_json_path.is_file());
+    let mcp_raw = fs::read_to_string(&mcp_json_path).unwrap();
+    let mcp_val: serde_json::Value = serde_json::from_str(&mcp_raw).unwrap();
+    assert_eq!(mcp_val["mcpServers"]["perac"]["command"], "perac");
+    assert_eq!(mcp_val["mcpServers"]["sqlite"]["command"], "uvx");
+
+    assert!(proj_dir.join(".cursor/rules/perac-router.mdc").is_file());
+    assert!(
+        proj_dir
+            .join(".cursor/rules/agent-security-reviewer.mdc")
+            .is_file()
+    );
+    assert!(proj_dir.join("opencode.json").is_file());
+
+    // 5. Switch to Full mode with tight budget_max -> creates backup of perac.toml,
+    // removes perac-router, copies union of profile + plugin skills as regular files, and sets budget_ok = false.
+    let full_manifest = ProjectManifest {
+        version: 1,
+        workspace: None,
+        profile: Some("core-minimal".to_string()),
+        plugins: vec!["quality-guard".to_string()],
+        harnesses: vec![HarnessKind::Claude, HarnessKind::Cursor],
+        sync_mode: SyncMode::Full,
+        budget_max: Some(100),
+        guardrails: None,
+    };
+    let (_, _, wrote_full) = project::init_project(&proj_dir, &ws, &full_manifest, true).unwrap();
+    assert!(wrote_full);
+    let has_toml_bak = fs::read_dir(&proj_dir).unwrap().flatten().any(|e| {
+        e.file_name()
+            .to_string_lossy()
+            .starts_with("perac.toml.bak-")
+    });
+    assert!(has_toml_bak, "expected perac.toml.bak-* backup");
+
+    let full_proj = project::sync_project(&ws, &proj_dir, true, true).unwrap();
+    assert_eq!(full_proj.sync_mode, SyncMode::Full);
+    assert_eq!(full_proj.carried_tokens, full_proj.full_tokens);
+    assert!(!full_proj.budget_ok);
+    assert!(!proj_dir.join(".claude/skills/perac-router").exists());
+    assert!(!proj_dir.join(".cursor/rules/perac-router.mdc").exists());
+
+    // Union of `core-minimal` (librarian) + `quality-guard` (security-audit, security-reviewer) copied!
+    let claude_lib = proj_dir.join(".claude/skills/librarian");
+    let claude_sec = proj_dir.join(".claude/skills/security-audit");
+    assert!(claude_lib.join("SKILL.md").is_file());
+    assert!(claude_sec.join("SKILL.md").is_file());
+    assert!(!is_link_or_reparse(&claude_lib));
+    assert!(!is_link_or_reparse(&claude_sec));
+    assert!(proj_dir.join(".cursor/rules/librarian.mdc").is_file());
+    assert!(proj_dir.join(".cursor/rules/security-audit.mdc").is_file());
 }

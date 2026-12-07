@@ -13,7 +13,9 @@ use crate::link_state::{
     LinkStatus, backup_path, is_link_or_junction, normalize_link_target, remove_link_only,
     target_inside_workspace,
 };
-use crate::sync::{load_optional_index, normalize_targets};
+use crate::sync::{
+    LAZY_ROUTER_REL_DIR, LAZY_ROUTER_SKILL_NAME, SyncMode, load_optional_index, normalize_targets,
+};
 use crate::{AssetType, Catalog, PeracError, Status, Workspace};
 
 /// Options controlling a multi-harness `doctor::audit` run.
@@ -31,6 +33,8 @@ pub struct DoctorOptions {
 pub struct HarnessHealth {
     pub target: HarnessKind,
     pub present: bool,
+    #[serde(default)]
+    pub sync_mode: SyncMode,
     pub linked: usize,
     pub missing: usize,
     pub dangling: usize,
@@ -46,6 +50,7 @@ impl HarnessHealth {
         Self {
             target,
             present,
+            sync_mode: SyncMode::Full,
             linked: 0,
             missing: 0,
             dangling: 0,
@@ -139,7 +144,35 @@ pub fn audit(ws: &Workspace, opts: &DoctorOptions) -> Result<DoctorReport, Perac
 
         let mut claimed_dests = BTreeSet::new();
 
+        if let Some((router_dest, router_status)) = harness::inspect_lazy_router(ws, kind, &base) {
+            health.sync_mode = SyncMode::Lazy;
+            claimed_dests.insert(normalize_link_target(&router_dest));
+            health.expected += 1;
+            let router_display_path = Catalog::path_of(AssetType::Skill, LAZY_ROUTER_SKILL_NAME);
+            let ctx = AuditContext {
+                ws,
+                kind,
+                asset_type: AssetType::Skill,
+                name: LAZY_ROUTER_SKILL_NAME,
+                asset_path: &router_display_path,
+                repo_rel: LAZY_ROUTER_REL_DIR,
+                dest: Some(&router_dest),
+                opts,
+            };
+            process_asset_status(
+                &ctx,
+                router_status,
+                &mut health,
+                &mut repairs,
+                &mut warnings,
+                &mut errors,
+            )?;
+        }
+
         for asset in &prepared_assets {
+            if health.sync_mode == SyncMode::Lazy && asset.asset_type == AssetType::Skill {
+                continue;
+            }
             if table
                 .as_ref()
                 .is_some_and(|t| !t.supports(kind.as_str(), &asset.asset_path))
@@ -173,6 +206,7 @@ pub fn audit(ws: &Workspace, opts: &DoctorOptions) -> Result<DoctorReport, Perac
                 asset_type: asset.asset_type,
                 name: &asset.name,
                 asset_path: &asset.asset_path,
+                repo_rel: &asset.asset_path,
                 dest: dest.as_deref(),
                 opts,
             };
@@ -188,11 +222,16 @@ pub fn audit(ws: &Workspace, opts: &DoctorOptions) -> Result<DoctorReport, Perac
 
         count_orphans(ws, kind, &base, &claimed_dests, &mut health, &mut warnings);
 
+        let mut expected_mcps = opts.expected_mcps.clone();
+        if health.sync_mode == SyncMode::Lazy && !expected_mcps.iter().any(|m| m == "perac") {
+            expected_mcps.push("perac".to_string());
+        }
+
         audit_mcps(
             adapter.as_ref(),
             kind,
             &base,
-            &opts.expected_mcps,
+            &expected_mcps,
             &mut warnings,
             &mut errors,
         );
@@ -216,6 +255,7 @@ struct AuditContext<'a> {
     asset_type: AssetType,
     name: &'a str,
     asset_path: &'a str,
+    repo_rel: &'a str,
     dest: Option<&'a Path>,
     opts: &'a DoctorOptions,
 }
@@ -241,7 +281,7 @@ fn process_asset_status(
                     }
                 } else if ctx.opts.apply {
                     if let Some(dest) = ctx.dest {
-                        let repo_path = ctx.ws.confine(asset_path)?;
+                        let repo_path = ctx.ws.confine(ctx.repo_rel)?;
                         remove_link_only(dest)?;
                         let action = create_or_fallback_copy(
                             &repo_path,
@@ -299,7 +339,7 @@ fn process_asset_status(
             if ctx.opts.fix {
                 if ctx.opts.apply {
                     if let Some(dest) = ctx.dest {
-                        let repo_path = ctx.ws.confine(asset_path)?;
+                        let repo_path = ctx.ws.confine(ctx.repo_rel)?;
                         let bak = backup_path(dest);
                         let bak_name = bak.file_name().map(|s| s.to_string_lossy().into_owned());
                         fs::rename(dest, &bak)?;

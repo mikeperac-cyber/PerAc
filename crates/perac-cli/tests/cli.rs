@@ -183,7 +183,7 @@ fn cli_init_starter_check_budget_sync_doctor_and_mcp_handshake() {
         stderr_str(&route_out)
     );
 
-    // 7. `perac --workspace <tmp> mcp` stdio handshake -> exact 8 tools
+    // 7. `perac --workspace <tmp> mcp` stdio handshake -> exact 9 tools
     let responses = run_mcp_session(
         &ws,
         &[
@@ -212,7 +212,7 @@ fn cli_init_starter_check_budget_sync_doctor_and_mcp_handshake() {
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 8);
+    assert_eq!(tools.len(), 9);
     let tool_names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert_eq!(
         tool_names,
@@ -225,6 +225,7 @@ fn cli_init_starter_check_budget_sync_doctor_and_mcp_handshake() {
             "audit_workspace",
             "guide_workspace",
             "recommend_workflow",
+            "resolve_skill",
         ]
     );
 }
