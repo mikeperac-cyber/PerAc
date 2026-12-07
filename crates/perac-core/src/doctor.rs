@@ -211,7 +211,11 @@ fn process_asset_status(
         LinkStatus::Missing => health.missing += 1,
         LinkStatus::Dangling { target } => {
             if ctx.opts.fix {
-                if ctx.opts.apply {
+                if kind == HarnessKind::Cursor {
+                    if repair_cursor_mdc(ctx, health, repairs)? {
+                        return Ok(());
+                    }
+                } else if ctx.opts.apply {
                     if let Some(dest) = ctx.dest {
                         let repo_path = ctx.ws.confine(asset_path)?;
                         remove_link_only(dest)?;
@@ -255,35 +259,11 @@ fn process_asset_status(
             ));
         }
         LinkStatus::Copy { drifted: true } => {
-            if kind == HarnessKind::Cursor && ctx.opts.fix {
-                if ctx.opts.apply {
-                    if let Some(dest) = ctx.dest {
-                        let entry_rel = Catalog::entry_of(ctx.asset_type, ctx.name);
-                        let raw = fs::read_to_string(ctx.ws.confine(&entry_rel)?)?;
-                        let desc =
-                            Catalog::describe(ctx.ws, ctx.asset_type, ctx.name).unwrap_or_default();
-                        let expected = render_cursor_mdc(&desc, &raw);
-                        let backup = backup_existing_dest(dest)?;
-                        write_cursor_mdc(dest, &expected)?;
-                        health.linked += 1;
-                        repairs.push(RepairItem {
-                            harness: kind,
-                            asset: asset_path.to_string(),
-                            action: "regenerated".to_string(),
-                            applied: true,
-                            backup,
-                        });
-                        return Ok(());
-                    }
-                } else {
-                    repairs.push(RepairItem {
-                        harness: kind,
-                        asset: asset_path.to_string(),
-                        action: "would regenerate".to_string(),
-                        applied: false,
-                        backup: None,
-                    });
-                }
+            if kind == HarnessKind::Cursor
+                && ctx.opts.fix
+                && repair_cursor_mdc(ctx, health, repairs)?
+            {
+                return Ok(());
             }
             health.copy += 1;
             health.drifted += 1;
@@ -349,6 +329,42 @@ fn process_asset_status(
         }
     }
     Ok(())
+}
+
+fn repair_cursor_mdc(
+    ctx: &AuditContext<'_>,
+    health: &mut HarnessHealth,
+    repairs: &mut Vec<RepairItem>,
+) -> Result<bool, PeracError> {
+    if ctx.opts.apply {
+        let Some(dest) = ctx.dest else {
+            return Ok(false);
+        };
+        let entry_rel = Catalog::entry_of(ctx.asset_type, ctx.name);
+        let raw = fs::read_to_string(ctx.ws.confine(&entry_rel)?)?;
+        let desc = Catalog::describe(ctx.ws, ctx.asset_type, ctx.name).unwrap_or_default();
+        let expected = render_cursor_mdc(&desc, &raw);
+        let backup = backup_existing_dest(dest)?;
+        write_cursor_mdc(dest, &expected)?;
+        health.linked += 1;
+        repairs.push(RepairItem {
+            harness: ctx.kind,
+            asset: ctx.asset_path.to_string(),
+            action: "regenerated".to_string(),
+            applied: true,
+            backup,
+        });
+        return Ok(true);
+    }
+
+    repairs.push(RepairItem {
+        harness: ctx.kind,
+        asset: ctx.asset_path.to_string(),
+        action: "would regenerate".to_string(),
+        applied: false,
+        backup: None,
+    });
+    Ok(false)
 }
 
 fn collect_existing_names(ws: &Workspace, asset_type: AssetType) -> Vec<String> {

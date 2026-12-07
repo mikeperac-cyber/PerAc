@@ -713,3 +713,78 @@ fn sync_honors_profiles_harness_filtering_cursor_collision_and_portable_json() {
     assert!(!doc_json.contains(harness_root_str.as_ref()));
     assert!(!sync_json.contains(harness_root_str.as_ref()));
 }
+
+#[test]
+fn doctor_repairs_dangling_cursor_mdc_links_by_regenerating_files() {
+    let ws_dir = setup_fixture_workspace();
+    let ws = Workspace::open(ws_dir.path().to_path_buf()).unwrap();
+
+    let harness_root = tempfile::tempdir().unwrap();
+    let bases = make_harness_bases(harness_root.path());
+    let cursor_base = &bases[&HarnessKind::Cursor];
+
+    // Create dangling junctions at both Cursor skill and agent `.mdc` destinations.
+    let gone_skill = harness_root.path().join("gone-skill");
+    let gone_agent = harness_root.path().join("gone-agent");
+    fs::create_dir_all(&gone_skill).unwrap();
+    fs::create_dir_all(&gone_agent).unwrap();
+
+    let skill_mdc = cursor_base.join("rules/colon-skill.mdc");
+    let agent_mdc = cursor_base.join("rules/agent-reviewer.mdc");
+    create_test_dir_link(&gone_skill, &skill_mdc);
+    create_test_dir_link(&gone_agent, &agent_mdc);
+    fs::remove_dir(&gone_skill).unwrap();
+    fs::remove_dir(&gone_agent).unwrap();
+
+    let dry = doctor::audit(
+        &ws,
+        &DoctorOptions {
+            targets: vec![HarnessKind::Cursor],
+            base_overrides: bases.clone(),
+            expected_mcps: vec![],
+            fix: true,
+            apply: false,
+        },
+    )
+    .unwrap();
+    assert!(!dry.ok);
+    assert_eq!(dry.per_harness[0].dangling, 2);
+    assert_eq!(dry.repairs.len(), 2);
+    assert!(
+        dry.repairs
+            .iter()
+            .all(|r| r.action == "would regenerate" && !r.applied)
+    );
+
+    let fixed = doctor::audit(
+        &ws,
+        &DoctorOptions {
+            targets: vec![HarnessKind::Cursor],
+            base_overrides: bases.clone(),
+            expected_mcps: vec![],
+            fix: true,
+            apply: true,
+        },
+    )
+    .unwrap();
+    assert!(
+        fixed.ok,
+        "expected ok after Cursor dangling repair: {:?}",
+        fixed.errors
+    );
+    assert_eq!(fixed.per_harness[0].dangling, 0);
+    assert_eq!(fixed.per_harness[0].linked, 2);
+    assert_eq!(fixed.repairs.len(), 2);
+    assert!(
+        fixed
+            .repairs
+            .iter()
+            .all(|r| r.action == "regenerated" && r.applied)
+    );
+
+    assert!(skill_mdc.is_file());
+    assert!(agent_mdc.is_file());
+    let skill_text = fs::read_to_string(&skill_mdc).unwrap();
+    assert!(parse_frontmatter(&skill_text).is_some());
+    assert!(skill_text.contains("alwaysApply: false"));
+}
