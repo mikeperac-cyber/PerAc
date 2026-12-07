@@ -12,6 +12,11 @@ export interface GroupedPruneCards {
   keep: PruneCard[];
 }
 
+export interface PruneScanParams {
+  days: number;
+  staleDays: number;
+}
+
 function extractPulledModelName(raw: string): string | null {
   const quoted = raw.match(/model\s+"([^"]+)"/i);
   if (quoted?.[1]) {
@@ -101,6 +106,18 @@ export function countActionableDeprecations(
   return cards.filter(
     (card) => card.verdict === "deprecate" && card.status !== "deprecated",
   ).length;
+}
+
+export function isPruneScanStale(
+  current: PruneScanParams,
+  scanned: PruneScanParams | null,
+): boolean {
+  if (!scanned) {
+    return true;
+  }
+  return (
+    current.days !== scanned.days || current.staleDays !== scanned.staleDays
+  );
 }
 
 export function formatUtcDay(ms: number): string {

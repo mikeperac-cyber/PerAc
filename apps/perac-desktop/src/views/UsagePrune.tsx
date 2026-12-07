@@ -13,6 +13,8 @@ import {
   countActionableDeprecations,
   formatUtcDay,
   groupPruneCards,
+  isPruneScanStale,
+  type PruneScanParams,
 } from "./viewHelpers";
 
 interface UsagePruneProps {
@@ -53,6 +55,9 @@ export function UsagePruneView({
   staleDaysRef.current = staleDays;
 
   const [data, setData] = useState<UsagePruneDto | null>(null);
+  const [scannedParams, setScannedParams] = useState<PruneScanParams | null>(
+    null,
+  );
   const [scanning, setScanning] = useState(true);
   const [applyingPrune, setApplyingPrune] = useState(false);
   const [actionSummary, setActionSummary] = useState<string | null>(null);
@@ -69,6 +74,7 @@ export function UsagePruneView({
           staleDays: targetStaleDays,
         });
         setData(res);
+        setScannedParams({ days: targetDays, staleDays: targetStaleDays });
       } catch (err) {
         onError(err);
       } finally {
@@ -148,14 +154,26 @@ export function UsagePruneView({
     return sortDir === "asc" ? " ▲" : " ▼";
   }
 
+  const scanStale = isPruneScanStale({ days, staleDays }, scannedParams);
+
   async function handleDeprecateAndSync() {
-    if (!data || data.scan.files === 0 || actionableCount === 0 || applyingPrune) {
+    if (
+      !data ||
+      !scannedParams ||
+      scanStale ||
+      data.scan.files === 0 ||
+      actionableCount === 0 ||
+      applyingPrune
+    ) {
       return;
     }
     setApplyingPrune(true);
     setActionSummary(null);
     try {
-      const deprecatedPaths = await applyPrune({ days, staleDays });
+      const deprecatedPaths = await applyPrune({
+        days: scannedParams.days,
+        staleDays: scannedParams.staleDays,
+      });
       const syncReport = await syncHarnesses({ apply: true });
       const syncSummary = summarizeSyncActions(syncReport);
       setActionSummary(
@@ -163,7 +181,10 @@ export function UsagePruneView({
           ? `No new assets were deprecated; re-synced harnesses (${syncSummary.applied} applied, ${syncSummary.skipped} skipped).`
           : `Deprecated ${deprecatedPaths.length} asset(s) (${deprecatedPaths.join(", ")}) and re-synced harnesses (${syncSummary.applied} applied, ${syncSummary.skipped} skipped).`,
       );
-      await Promise.all([runScan(days, staleDays), onRefresh()]);
+      await Promise.all([
+        runScan(scannedParams.days, scannedParams.staleDays),
+        onRefresh(),
+      ]);
     } catch (err) {
       onError(err);
     } finally {
@@ -173,13 +194,15 @@ export function UsagePruneView({
 
   const busy = scanning || applyingPrune;
   const zeroFiles = !data || data.scan.files === 0;
-  const deprecateDisabledReason = !data
+  const deprecateDisabledReason = !data || !scannedParams
     ? "Waiting for transcript scan to finish."
-    : data.scan.files === 0
-      ? "Disabled: 0 transcript files scanned — PerAc refuses to mass-deprecate without transcript evidence."
-      : actionableCount === 0
-        ? "Disabled: 0 actionable deprecate candidates remain."
-        : null;
+    : scanStale
+      ? "Parameters changed — click Scan Transcripts to refresh scorecard before deprecating."
+      : data.scan.files === 0
+        ? "Disabled: 0 transcript files scanned — PerAc refuses to mass-deprecate without transcript evidence."
+        : actionableCount === 0
+          ? "Disabled: 0 actionable deprecate candidates remain."
+          : null;
 
   return (
     <>
@@ -383,7 +406,7 @@ export function UsagePruneView({
             <button
               type="button"
               className="btn btn-primary"
-              disabled={busy || zeroFiles || actionableCount === 0}
+              disabled={busy || zeroFiles || actionableCount === 0 || scanStale}
               title={deprecateDisabledReason ?? undefined}
               onClick={() => void handleDeprecateAndSync()}
             >

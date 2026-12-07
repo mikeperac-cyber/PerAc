@@ -4,6 +4,7 @@ import {
   countActionableDeprecations,
   formatOllamaError,
   groupPruneCards,
+  isPruneScanStale,
   sortConfusionPairs,
 } from "./viewHelpers";
 
@@ -144,5 +145,35 @@ describe("groupPruneCards and countActionableDeprecations", () => {
         sampleCards[3],
       ]),
     ).toBe(0);
+  });
+});
+
+describe("isPruneScanStale", () => {
+  it("returns true when no scan has completed yet", () => {
+    expect(isPruneScanStale({ days: 30, staleDays: 90 }, null)).toBe(true);
+  });
+
+  it("returns false when current params match the last scanned params", () => {
+    expect(
+      isPruneScanStale(
+        { days: 30, staleDays: 90 },
+        { days: 30, staleDays: 90 },
+      ),
+    ).toBe(false);
+  });
+
+  it("returns true when days or staleDays differs from the last scanned params", () => {
+    expect(
+      isPruneScanStale(
+        { days: 90, staleDays: 90 },
+        { days: 30, staleDays: 90 },
+      ),
+    ).toBe(true);
+    expect(
+      isPruneScanStale(
+        { days: 30, staleDays: 7 },
+        { days: 30, staleDays: 90 },
+      ),
+    ).toBe(true);
   });
 });
