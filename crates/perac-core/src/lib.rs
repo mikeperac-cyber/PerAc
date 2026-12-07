@@ -9,6 +9,7 @@ pub mod evals;
 pub mod evolve;
 pub mod guide;
 pub mod harness;
+pub mod history;
 pub mod hooks;
 pub mod import;
 pub mod index;
@@ -20,6 +21,7 @@ pub mod profiles;
 pub mod project;
 pub mod provider;
 pub mod prune;
+pub mod report;
 pub mod route;
 pub mod scaffold;
 pub mod starter;
@@ -49,6 +51,7 @@ pub use guide::{
 pub use harness::{
     HarnessAdapter, HarnessKind, HarnessScope, McpCheckState, McpRegistrationStatus, McpServerSpec,
 };
+pub use history::{HISTORY_REL_PATH, HistorySnapshot};
 pub use hooks::{
     GuardrailAction, GuardrailPolicy, GuardrailRule, HookFormat, HookInstallStatus, HookOutcome,
     TelemetryEvent,
@@ -68,6 +71,7 @@ pub use provider::{
     create_provider,
 };
 pub use prune::{PruneCard, PruneVerdict};
+pub use report::{ReportFormat, WorkspaceReport};
 pub use route::{ConfusionPair, RouteCase, RouteCaseResult, RouteReport, RouteSuite};
 pub use scaffold::{ScaffoldOptions, ScaffoldResult};
 pub use starter::{

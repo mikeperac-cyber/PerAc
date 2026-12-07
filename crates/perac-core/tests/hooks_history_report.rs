@@ -5,12 +5,16 @@ use std::path::Path;
 use chrono::DateTime;
 use perac_core::audit::{self, AuditSeverity};
 use perac_core::checks;
+use perac_core::guide::{self, GuideOptions};
 use perac_core::harness::HarnessKind;
+use perac_core::history::{self, HISTORY_REL_PATH, HistorySnapshot};
 use perac_core::hooks::{
     self, GuardrailAction, GuardrailPolicy, GuardrailRule, HookFormat, HookInstallStatus,
     HookOutcome, TelemetryEvent,
 };
 use perac_core::prune;
+use perac_core::report::{self, ReportFormat, WorkspaceReport};
+use perac_core::route;
 use perac_core::starter;
 use perac_core::usage::{self, UsageOptions, UsageScan, UsageSource};
 use perac_core::{PeracError, Workspace};
@@ -978,4 +982,223 @@ fn prompt_submit_post_tool_project_confinement_and_starter_audit() {
     .unwrap();
     assert_eq!(shared_block.exit_code, 2);
     assert_eq!(shared_block.rule_id.as_deref(), Some("block-shared"));
+}
+
+#[test]
+fn history_records_deduplicates_and_reads_snapshots_without_touching_readonly_guide() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws_root = dir.path().join("ws");
+    let ws = starter::init_workspace(&ws_root, true).unwrap();
+
+    // 1. Read-only operations MUST NEVER create `.perac-history/`.
+    assert!(!ws_root.join(".perac-history").exists());
+    let _ = checks::run(&ws);
+    let _ = audit::scan_workspace(&ws).unwrap();
+    let route_suite = route::load_cases(&ws);
+    let _ = route::run_lexical(&ws, &route_suite);
+    let opts = GuideOptions::default();
+    let guide_report = guide::diagnose(&ws, &opts).unwrap();
+    assert!(
+        !ws_root.join(".perac-history").exists(),
+        "read-only diagnose/audit/route/check must never create .perac-history/"
+    );
+
+    // 2. Record two blocked pre-tool guardrails and one warn event; only blocks count.
+    hooks::handle_pre_tool(
+        &ws,
+        &json!({ "tool_name": "Bash", "tool_input": { "command": "rm -rf /" } }),
+        HookFormat::Claude,
+        None,
+    )
+    .unwrap();
+    hooks::handle_pre_tool(
+        &ws,
+        &json!({ "tool_name": "Bash", "tool_input": { "command": "git push --force origin main" } }),
+        HookFormat::Claude,
+        None,
+    )
+    .unwrap();
+    hooks::handle_post_tool(
+        &ws,
+        &json!({ "tool_name": "Bash", "tool_input": { "command": "echo ok" } }),
+    )
+    .unwrap();
+
+    let direct_snap = history::build_snapshot_from_overview(&ws, &guide_report, 0);
+    assert_eq!(direct_snap.blocked_guardrails, 2);
+    assert_eq!(direct_snap.health_score, guide_report.health_score);
+    assert_eq!(direct_snap.grade, guide_report.grade);
+    assert_eq!(direct_snap.trust_score, guide_report.trust_score);
+    assert!(DateTime::parse_from_rfc3339(&direct_snap.ts).is_ok());
+
+    // 3. Explicit record_snapshot writes `.perac-history/snapshots.jsonl` once, then deduplicates.
+    let (snap1, appended1) = history::record_snapshot(&ws, &opts).unwrap();
+    assert!(appended1);
+    assert_eq!(snap1.blocked_guardrails, 2);
+    assert!(ws.confine(HISTORY_REL_PATH).unwrap().is_file());
+
+    let (snap2, appended2) = history::record_snapshot(&ws, &opts).unwrap();
+    assert!(
+        !appended2,
+        "identical snapshot within 6 hours must be deduplicated"
+    );
+    assert_eq!(snap2.health_score, snap1.health_score);
+
+    // Tiny routing accuracy delta (< 1e-4) within 6h also deduplicates.
+    let mut tiny_delta = snap1.clone();
+    tiny_delta.ts = (DateTime::parse_from_rfc3339(&snap1.ts).unwrap()
+        + chrono::TimeDelta::minutes(10))
+    .to_rfc3339();
+    tiny_delta.routing_accuracy = tiny_delta.routing_accuracy.map(|v| v + 0.000_01);
+    assert!(
+        !history::append_if_changed(&ws, &tiny_delta).unwrap(),
+        "sub-1e-4 routing_accuracy jitter within 6h must deduplicate"
+    );
+
+    // 4. Changed metric within 6 hours appends a new snapshot.
+    let mut changed = snap1.clone();
+    changed.ts = (DateTime::parse_from_rfc3339(&snap1.ts).unwrap()
+        + chrono::TimeDelta::minutes(30))
+    .to_rfc3339();
+    changed.blocked_guardrails += 1;
+    assert!(history::append_if_changed(&ws, &changed).unwrap());
+
+    // 5. Identical metrics >= 6 hours (21_600s) later appends a new snapshot.
+    let mut after_6h = changed.clone();
+    after_6h.ts = (DateTime::parse_from_rfc3339(&changed.ts).unwrap()
+        + chrono::TimeDelta::seconds(21_601))
+    .to_rfc3339();
+    assert!(history::append_if_changed(&ws, &after_6h).unwrap());
+
+    // 6. Malformed/empty lines are skipped; list_history returns chronological order bounded by limit.
+    let history_path = ws.confine(HISTORY_REL_PATH).unwrap();
+    let mut raw = fs::read_to_string(&history_path).unwrap();
+    raw.push_str("\n{not valid json\n");
+    fs::write(&history_path, raw).unwrap();
+
+    let all: Vec<HistorySnapshot> = history::list_history(&ws, 10);
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[0].blocked_guardrails, 2);
+    assert_eq!(all[1].blocked_guardrails, 3);
+    assert_eq!(all[2].ts, after_6h.ts);
+
+    let last_two = history::list_history(&ws, 2);
+    assert_eq!(last_two.len(), 2);
+    assert_eq!(last_two[0], changed);
+    assert_eq!(last_two[1], after_6h);
+
+    // 7. Symlinked/junction `.perac-history` must be rejected with PathConfinement.
+    let sym_ws_root = dir.path().join("sym_history_ws");
+    let sym_ws = starter::init_workspace(&sym_ws_root, true).unwrap();
+    let outside_hist = dir.path().join("outside_history");
+    fs::create_dir_all(&outside_hist).unwrap();
+    if link_dir_for_test(&outside_hist, &sym_ws_root.join(".perac-history")) {
+        let err = history::append_if_changed(&sym_ws, &snap1)
+            .expect_err("symlinked .perac-history must be rejected");
+        assert!(matches!(err, PeracError::PathConfinement(_)));
+        assert!(history::list_history(&sym_ws, 10).is_empty());
+    }
+}
+
+#[test]
+fn report_generates_valid_svg_badge_and_scrubbed_markdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret_marker = "secret_machine_root_marker";
+    let ws_root = dir.path().join(secret_marker).join("ws");
+    let (ws, init_res) = starter::init_workspace_detailed(&ws_root, true).unwrap();
+    assert!(
+        init_res
+            .created
+            .iter()
+            .all(|rel| !rel.split('/').any(|seg| seg.starts_with(".perac-"))),
+        "starter files must never embed .perac-* entries: {:?}",
+        init_res.created
+    );
+
+    let fake_home = dir.path().join("fake_user_home");
+    let mut base_overrides = BTreeMap::new();
+    for kind in HarnessKind::ALL {
+        let p = fake_home.join(format!(".{}", kind.as_str()));
+        if matches!(kind, HarnessKind::Claude | HarnessKind::Cursor) {
+            fs::create_dir_all(&p).unwrap();
+        }
+        base_overrides.insert(kind, p);
+    }
+
+    let opts = GuideOptions {
+        base_overrides,
+        ..GuideOptions::default()
+    };
+
+    let report: WorkspaceReport = report::build_report(&ws, &opts).unwrap();
+    assert!(
+        !ws_root.join(".perac-history").exists(),
+        "report::build_report must remain strictly read-only"
+    );
+    assert_eq!(report.trust_score, 100);
+    assert!(report.active_assets > 0);
+    assert!(report.total_tokens > 0);
+    assert!(report.lazy_tokens > 0);
+    assert!(report.lazy_tokens < report.total_tokens);
+    assert_eq!(report.pillars.len(), 6);
+    assert_eq!(report.detected_harnesses, vec!["claude", "cursor"]);
+
+    // Verify ReportFormat serde + default.
+    assert_eq!(ReportFormat::default(), ReportFormat::Markdown);
+    assert_eq!(
+        serde_json::to_string(&ReportFormat::Svg).unwrap(),
+        "\"svg\""
+    );
+    assert_eq!(
+        serde_json::to_string(&ReportFormat::Json).unwrap(),
+        "\"json\""
+    );
+
+    // SVG badge check.
+    let svg = report::render_svg_badge(&report);
+    assert!(svg.trim_start().starts_with("<svg"));
+    assert!(svg.trim_end().ends_with("</svg>"));
+    assert!(svg.contains("PerAc"));
+    assert!(svg.contains(&format!(
+        "{} {}/100 · Trust {}",
+        report.grade, report.health_score, report.trust_score
+    )));
+    assert!(!svg.contains(secret_marker));
+    assert!(!svg.contains("fake_user_home"));
+
+    // Color thresholds & XML escaping check.
+    let mut grade_a = report.clone();
+    grade_a.grade = "A".to_string();
+    assert!(report::render_svg_badge(&grade_a).contains("#10b981"));
+
+    let mut grade_c = report.clone();
+    grade_c.grade = "C".to_string();
+    assert!(report::render_svg_badge(&grade_c).contains("#f59e0b"));
+
+    let mut grade_d = report.clone();
+    grade_d.grade = "D".to_string();
+    assert!(report::render_svg_badge(&grade_d).contains("#ef4444"));
+
+    let mut escaped = report.clone();
+    escaped.grade = "A<&>\"".to_string();
+    let escaped_svg = report::render_svg_badge(&escaped);
+    assert!(escaped_svg.contains("A&lt;&amp;&gt;&quot;"));
+
+    // Markdown report check: 6 pillars, budget savings, routing, plugins, harnesses, zero machine paths.
+    let md = report::render_markdown(&report);
+    assert!(md.contains("Health Score"));
+    assert!(md.contains("Trust Score"));
+    for pillar in &report.pillars {
+        assert!(
+            md.contains(&pillar.pillar),
+            "missing pillar {}",
+            pillar.pillar
+        );
+    }
+    assert!(md.contains("Lazy"));
+    assert!(md.contains("claude"));
+    assert!(md.contains("cursor"));
+    assert!(!md.contains(secret_marker));
+    assert!(!md.contains("fake_user_home"));
+    assert!(!md.contains(&ws_root.to_string_lossy().to_string()));
 }

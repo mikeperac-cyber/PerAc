@@ -40,6 +40,10 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
     entries.sort_by_key(|e| e.file_name());
 
     for entry in entries {
+        let file_name = entry.file_name();
+        if file_name.to_string_lossy().starts_with(".perac-") {
+            continue;
+        }
         let path = entry.path();
         println!("cargo:rerun-if-changed={}", path.display());
         if path.is_dir() {
