@@ -87,9 +87,7 @@ export function CatalogueView({
 
   // Security Audit panel state
   const [auditOpen, setAuditOpen] = useState(false);
-  const [auditReport, setAuditReport] = useState<AuditReport | null>(
-    initialAudit ?? null,
-  );
+  const [manualAudit, setManualAudit] = useState<AuditReport | null>(null);
   const [auditing, setAuditing] = useState(false);
 
   // Quarantined Import modal state
@@ -129,7 +127,7 @@ export function CatalogueView({
     setAuditing(true);
     try {
       const report = await runAudit();
-      setAuditReport(report);
+      setManualAudit(report);
     } catch (err) {
       onError(err);
     } finally {
@@ -138,10 +136,8 @@ export function CatalogueView({
   }, [onError]);
 
   useEffect(() => {
-    if (initialAudit && !auditReport) {
-      setAuditReport(initialAudit);
-    }
-  }, [initialAudit, auditReport]);
+    setManualAudit(null);
+  }, [initialAudit]);
 
   useEffect(() => {
     if (!openSecurityRequested) {
@@ -318,7 +314,7 @@ export function CatalogueView({
     [activePluginSync],
   );
 
-  const effectiveAudit = auditReport ?? initialAudit ?? null;
+  const effectiveAudit = manualAudit ?? initialAudit ?? null;
   const sortedAuditFindings = useMemo(
     () =>
       effectiveAudit
@@ -610,7 +606,7 @@ export function CatalogueView({
               onClick={() => {
                 const next = !auditOpen;
                 setAuditOpen(next);
-                if (next && !auditReport) {
+                if (next && !effectiveAudit) {
                   void handleRunSecurityAudit();
                 }
               }}
