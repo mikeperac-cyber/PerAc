@@ -308,24 +308,31 @@ pub fn load_manifest(project_dir: &Path) -> Result<Option<ProjectManifest>, Pera
 /// Walks upward from `start_dir` stopping at the first `perac.toml` (or after checking repo
 /// root `.git`), returning `(project_dir, manifest)`.
 pub fn find_project_manifest(start_dir: &Path) -> Option<(PathBuf, ProjectManifest)> {
-    let mut current = if start_dir.is_file() {
-        start_dir.parent()?
+    let abs = if start_dir.as_os_str().is_empty() {
+        std::env::current_dir().ok()?
     } else {
-        start_dir
+        std::path::absolute(start_dir).ok()?
+    };
+    let normalized = normalize_link_target(&abs);
+
+    let mut current = if fs::metadata(&normalized).is_ok_and(|meta| meta.is_file()) {
+        normalized.parent()?.to_path_buf()
+    } else {
+        normalized
     };
 
     loop {
         let candidate = current.join(MANIFEST_FILE);
         if fs::symlink_metadata(&candidate).is_ok() {
-            return match load_manifest(current) {
-                Ok(Some(manifest)) => Some((current.to_path_buf(), manifest)),
+            return match load_manifest(&current) {
+                Ok(Some(manifest)) => Some((current, manifest)),
                 _ => None,
             };
         }
         if current.join(".git").exists() {
             return None;
         }
-        current = current.parent()?;
+        current = current.parent()?.to_path_buf();
     }
 }
 

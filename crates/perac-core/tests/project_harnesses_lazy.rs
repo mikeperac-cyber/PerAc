@@ -1127,3 +1127,81 @@ fn project_detect_init_and_sync_materialize_portable_repo_overlay() {
     assert!(proj_dir.join(".cursor/rules/librarian.mdc").is_file());
     assert!(proj_dir.join(".cursor/rules/security-audit.mdc").is_file());
 }
+
+#[test]
+fn find_project_manifest_handles_relative_and_unnormalized_paths() {
+    struct CwdGuard {
+        original: PathBuf,
+    }
+    impl CwdGuard {
+        fn enter(target: &Path) -> Self {
+            let original = std::env::current_dir().unwrap();
+            std::env::set_current_dir(target).unwrap();
+            Self { original }
+        }
+    }
+    impl Drop for CwdGuard {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.original);
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_parent = tmp.path();
+    let proj_dir = repo_parent.join("proj");
+    let deep_dir = proj_dir.join("crates/core/src");
+    fs::create_dir_all(&deep_dir).unwrap();
+
+    let manifest = ProjectManifest {
+        version: 1,
+        workspace: None,
+        profile: None,
+        plugins: Vec::new(),
+        harnesses: vec![HarnessKind::Claude],
+        sync_mode: SyncMode::Lazy,
+        budget_max: None,
+        guardrails: None,
+    };
+    let ws_dir = tempfile::tempdir().unwrap();
+    let ws = starter::init_workspace(ws_dir.path(), false).unwrap();
+    project::init_project(&proj_dir, &ws, &manifest, true).unwrap();
+
+    let canon_proj = fs::canonicalize(&proj_dir).unwrap();
+
+    // Unnormalized `..` collapsing inside project finds `proj_dir`.
+    let (found_dotdot, _) =
+        project::find_project_manifest(&proj_dir.join("crates/core/..")).expect("find via ..");
+    assert_eq!(fs::canonicalize(&found_dotdot).unwrap(), canon_proj);
+
+    // `crates/core/../..` resolves to `proj_dir` itself.
+    let (found_root_dotdot, _) =
+        project::find_project_manifest(&proj_dir.join("crates/core/../.."))
+            .expect("find via ../..");
+    assert_eq!(fs::canonicalize(&found_root_dotdot).unwrap(), canon_proj);
+
+    // Unnormalized `..` resolving ABOVE `proj_dir` (`repo_parent`) must NOT falsely match `proj_dir/perac.toml`.
+    assert!(
+        project::find_project_manifest(&proj_dir.join("crates/core/../../..")).is_none(),
+        "path resolving above proj_dir must not match proj_dir/perac.toml"
+    );
+
+    // Relative paths (`.`, `""`, and `core/src`) from nested subdirectory walk upward to `proj_dir`.
+    {
+        let _cwd = CwdGuard::enter(&deep_dir);
+        let (found_dot, m_dot) =
+            project::find_project_manifest(Path::new(".")).expect("find from '.'");
+        assert_eq!(fs::canonicalize(&found_dot).unwrap(), canon_proj);
+        assert_eq!(m_dot, manifest);
+
+        let (found_empty, _) =
+            project::find_project_manifest(Path::new("")).expect("find from empty path");
+        assert_eq!(fs::canonicalize(&found_empty).unwrap(), canon_proj);
+    }
+
+    {
+        let _cwd = CwdGuard::enter(&proj_dir.join("crates"));
+        let (found_rel, _) = project::find_project_manifest(Path::new("core/./src"))
+            .expect("find from 'core/./src'");
+        assert_eq!(fs::canonicalize(&found_rel).unwrap(), canon_proj);
+    }
+}
