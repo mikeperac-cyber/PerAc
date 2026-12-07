@@ -1,11 +1,13 @@
 //! Pure domain library for the PerAc control plane and harness manager.
 
 pub mod catalog;
+pub mod checks;
 pub mod index;
 pub mod profiles;
 pub mod workspace;
 
 pub use catalog::{Asset, AssetType, Catalog};
+pub use checks::{CheckReport, Finding, Severity};
 pub use index::{IndexRow, IndexTable, Status};
 pub use profiles::Profile;
 pub use workspace::{HARNESS_NAMES, Workspace, parse_frontmatter};
