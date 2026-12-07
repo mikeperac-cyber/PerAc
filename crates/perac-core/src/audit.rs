@@ -70,7 +70,7 @@ static CMD_PIPE_EXEC_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static CMD_CAT_DELETE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(?:^|[\s;|&`(])rm\s+-(?:[a-z]*r[a-z]*f|[a-z]*f[a-z]*r)[a-z]*\s+(?:/(?:\*|\s|$|;|&|\||[\x22\x27])|~(?:/\*|/|\s|$|;|&|\||[\x22\x27])|\$HOME(?:/\*|/|\s|$|;|&|\|)|\$\{HOME\}(?:/\*|/|\s|$|;|&|\|))",
+        r"(?i)(?:^|[\s;|&`(])rm\s+-(?:[a-z]*r[a-z]*f|[a-z]*f[a-z]*r)[a-z]*\s+(?:/(?:\*|\s|$|;|&|\||[\x22\x27])|(?:~|\$HOME|\$\{HOME\})(?:/\*|/?(?:\s|$|;|&|\||[\x22\x27])))",
     )
     .expect("catastrophic delete regex should compile")
 });
@@ -199,10 +199,10 @@ fn scan_internal(root: &Path, force_workspace: bool) -> Result<AuditReport, Pera
             .and_then(|s| s.to_str())
             .unwrap_or("target")
             .to_string();
-        if let Some(text) = read_bounded_text(&canon_root)? {
-            let kind = classify_single_file(&rel_name, &text);
+        if let Some(decoded) = read_bounded_text(&canon_root)? {
+            let kind = classify_single_file(&rel_name, &decoded.text);
             files_scanned = 1;
-            scan_file_contents(&rel_name, &text, kind, &mut findings);
+            scan_file_contents(&rel_name, &decoded, kind, &mut findings);
         }
         return Ok(finalize_report(files_scanned, findings));
     }
@@ -331,19 +331,44 @@ fn walk_audit_dir(
             else {
                 continue;
             };
-            let Some(text) = read_bounded_text(&target_path)? else {
+            let Some(decoded) = read_bounded_text(&target_path)? else {
                 continue;
             };
-            let kind = refine_json_kind(&rel_path, name_str, preliminary_kind, &text);
+            let kind = refine_json_kind(&rel_path, name_str, preliminary_kind, &decoded.text);
             *files_scanned += 1;
-            scan_file_contents(&rel_path, &text, kind, findings);
+            scan_file_contents(&rel_path, &decoded, kind, findings);
         }
     }
 
     Ok(())
 }
 
-fn read_bounded_text(path: &Path) -> Result<Option<String>, PeracError> {
+struct DecodedFile {
+    text: String,
+    nul_lines: Vec<(usize, String)>,
+}
+
+fn decode_utf16_bytes(bytes: &[u8], little_endian: bool) -> String {
+    let (chunks, remainder) = bytes.as_chunks::<2>();
+    let mut units = Vec::with_capacity(chunks.len() + 1);
+    for &pair in chunks {
+        let unit = if little_endian {
+            u16::from_le_bytes(pair)
+        } else {
+            u16::from_be_bytes(pair)
+        };
+        units.push(unit);
+    }
+    let mut out: String = char::decode_utf16(units)
+        .map(|r| r.unwrap_or('\u{FFFD}'))
+        .collect();
+    if !remainder.is_empty() {
+        out.push('\u{FFFD}');
+    }
+    out
+}
+
+fn read_bounded_text(path: &Path) -> Result<Option<DecodedFile>, PeracError> {
     let meta = fs::metadata(path)?;
     if meta.len() > MAX_SCAN_BYTES as u64 {
         return Ok(None);
@@ -351,10 +376,37 @@ fn read_bounded_text(path: &Path) -> Result<Option<String>, PeracError> {
     let file = fs::File::open(path)?;
     let mut buf = Vec::with_capacity((meta.len() as usize).min(65_536));
     file.take(MAX_SCAN_BYTES as u64 + 1).read_to_end(&mut buf)?;
-    if buf.len() > MAX_SCAN_BYTES || buf.contains(&0) {
+    if buf.len() > MAX_SCAN_BYTES {
         return Ok(None);
     }
-    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
+
+    let raw_text = if let Some(rest) = buf.strip_prefix(&[0xFF, 0xFE]) {
+        decode_utf16_bytes(rest, true)
+    } else if let Some(rest) = buf.strip_prefix(&[0xFE, 0xFF]) {
+        decode_utf16_bytes(rest, false)
+    } else {
+        String::from_utf8_lossy(&buf).into_owned()
+    };
+
+    if !raw_text.contains('\0') {
+        return Ok(Some(DecodedFile {
+            text: raw_text,
+            nul_lines: Vec::new(),
+        }));
+    }
+
+    let mut nul_lines = Vec::new();
+    for (idx, line) in raw_text.lines().enumerate() {
+        if line.contains('\0') {
+            nul_lines.push((idx + 1, line.replace('\0', "\\0")));
+        }
+    }
+    let sanitized = raw_text.replace('\0', "");
+
+    Ok(Some(DecodedFile {
+        text: sanitized,
+        nul_lines,
+    }))
 }
 
 fn file_extension_lower(name: &str) -> String {
@@ -441,10 +493,11 @@ fn looks_like_mcp_json(text: &str) -> bool {
 
 fn scan_file_contents(
     rel_path: &str,
-    text: &str,
+    decoded: &DecodedFile,
     kind: TargetKind,
     findings: &mut Vec<AuditFinding>,
 ) {
+    let text = decoded.text.as_str();
     let waivers = match kind {
         TargetKind::MarkdownAsset => parse_waivers_from_markdown(text),
         TargetKind::PluginManifest | TargetKind::McpManifest | TargetKind::GenericJson => {
@@ -452,6 +505,20 @@ fn scan_file_contents(
         }
         TargetKind::Script => HashSet::new(),
     };
+
+    for (line_no, excerpt) in &decoded.nul_lines {
+        push_finding(
+            findings,
+            &waivers,
+            "SEC-UNI-004",
+            AuditSeverity::Critical,
+            rel_path,
+            Some(*line_no),
+            "Unexpected NUL byte (U+0000) detected in text asset",
+            Some(excerpt.clone()),
+            "Remove embedded NUL bytes from text assets and scripts.",
+        );
+    }
 
     scan_unicode(rel_path, text, &waivers, findings);
 
