@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
-use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use perac_core::budget::{self, BudgetItem, Collision, ProfileBudget};
@@ -426,120 +425,6 @@ fn perac_mcp_spec(explicit_workspace: Option<&Path>, ws: &Workspace) -> McpServe
 }
 
 #[derive(Serialize)]
-struct HookOutcome {
-    ok: bool,
-    status: String,
-}
-
-fn configure_git_hook(ws: &Workspace, apply: bool) -> HookOutcome {
-    let in_git = Command::new("git")
-        .args(["rev-parse", "--git-dir"])
-        .current_dir(ws.root())
-        .output()
-        .is_ok_and(|out| out.status.success());
-
-    if !in_git {
-        return HookOutcome {
-            ok: true,
-            status: "not a git repository — skipping pre-commit hook".to_string(),
-        };
-    }
-
-    let hooks_path = Command::new("git")
-        .args(["config", "--get", "core.hooksPath"])
-        .current_dir(ws.root())
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .unwrap_or_default();
-
-    if !hooks_path.is_empty() && hooks_path != "hooks" {
-        return HookOutcome {
-            ok: true,
-            status: format!("core.hooksPath is \"{hooks_path}\" — leaving it alone"),
-        };
-    }
-
-    let hook_rel = "hooks/pre-commit";
-    let hook_abs = match ws.confine(hook_rel) {
-        Ok(p) => p,
-        Err(err) => {
-            return HookOutcome {
-                ok: false,
-                status: format!("failed to resolve {hook_rel}: {err}"),
-            };
-        }
-    };
-
-    if hooks_path == "hooks" && hook_abs.is_file() {
-        return HookOutcome {
-            ok: true,
-            status: "pre-commit hook already enabled (core.hooksPath = hooks)".to_string(),
-        };
-    }
-
-    if !apply {
-        return HookOutcome {
-            ok: true,
-            status: "would enable hooks/pre-commit (core.hooksPath = hooks)".to_string(),
-        };
-    }
-
-    if !hook_abs.exists() {
-        if let Some(parent) = hook_abs.parent()
-            && let Err(err) = fs::create_dir_all(parent)
-        {
-            return HookOutcome {
-                ok: false,
-                status: format!("failed to create hooks directory: {err}"),
-            };
-        }
-        let script =
-            "#!/bin/sh\n# Validate PerAc workspace before commit.\nexec perac check --quiet\n";
-        if let Err(err) = fs::write(&hook_abs, script) {
-            return HookOutcome {
-                ok: false,
-                status: format!("failed to write {hook_rel}: {err}"),
-            };
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&hook_abs, fs::Permissions::from_mode(0o755));
-        }
-    }
-
-    if hooks_path != "hooks" {
-        match Command::new("git")
-            .args(["config", "core.hooksPath", "hooks"])
-            .current_dir(ws.root())
-            .output()
-        {
-            Ok(out) if out.status.success() => {}
-            Ok(out) => {
-                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                return HookOutcome {
-                    ok: false,
-                    status: format!("failed to set core.hooksPath: {err}"),
-                };
-            }
-            Err(err) => {
-                return HookOutcome {
-                    ok: false,
-                    status: format!("failed to invoke git config: {err}"),
-                };
-            }
-        }
-    }
-
-    HookOutcome {
-        ok: true,
-        status: "pre-commit hook enabled (core.hooksPath = hooks)".to_string(),
-    }
-}
-
-#[derive(Serialize)]
 struct InitJson<'a> {
     ok: bool,
     starter: bool,
@@ -557,7 +442,7 @@ fn run_init(explicit_ws: Option<&Path>, json: bool, args: InitArgs) -> Result<()
     let ws_root = Workspace::resolve_default(explicit_ws.map(Path::to_path_buf));
     let (ws, init_res) = starter::init_workspace_detailed(&ws_root, args.starter)?;
 
-    let hook = configure_git_hook(&ws, args.apply);
+    let hook = starter::configure_git_hook(&ws, args.apply);
     let mcp_spec = perac_mcp_spec(explicit_ws, &ws);
     let sync_report = sync::plan_and_apply(
         &ws,
@@ -1373,16 +1258,9 @@ fn run_prune(explicit_ws: Option<&Path>, json: bool, args: PruneArgs) -> Result<
         },
     );
 
-    if scan.files == 0 && args.apply {
-        return Err(CliError::Runtime(
-            "no transcripts found — refusing to apply prune without transcript evidence"
-                .to_string(),
-        ));
-    }
-
     let cards = prune::scorecard(&ws, &scan, stale_days, None);
     let applied = if args.apply {
-        prune::apply(&ws, &cards)?
+        prune::apply_checked(&ws, &scan, &cards)?
     } else {
         Vec::new()
     };

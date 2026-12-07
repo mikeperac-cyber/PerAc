@@ -35,7 +35,9 @@ pub use profiles::Profile;
 pub use provider::{GenerateRequest, LlmProvider, OllamaProvider};
 pub use prune::{PruneCard, PruneVerdict};
 pub use route::{ConfusionPair, RouteCase, RouteCaseResult, RouteReport, RouteSuite};
-pub use starter::{InitResult, init_workspace, init_workspace_detailed};
+pub use starter::{
+    HookConfigReport, InitResult, configure_git_hook, init_workspace, init_workspace_detailed,
+};
 pub use sync::{SyncAction, SyncOptions, SyncReport};
 pub use usage::{UsageOptions, UsageRow, UsageScan, UsageSource};
 pub use workspace::{HARNESS_NAMES, Workspace, parse_frontmatter};

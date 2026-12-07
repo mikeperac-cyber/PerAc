@@ -75,8 +75,19 @@ fn cli_init_starter_check_budget_sync_doctor_and_mcp_handshake() {
     let ws = tmp.path().join("workspace");
     let ws_str = ws.to_str().unwrap();
 
-    // 1. `perac --workspace <tmp> init --starter` -> exit 0, workspace populated
-    let init_out = run_perac(&["--workspace", ws_str, "init", "--starter"]);
+    // 1. `perac --workspace <tmp> init --starter` (isolated target/dest) -> exit 0, workspace populated
+    let init_claude_dest = tmp.path().join("init-claude/.claude");
+    let init_claude_str = init_claude_dest.to_str().unwrap();
+    let init_out = run_perac(&[
+        "--workspace",
+        ws_str,
+        "init",
+        "--starter",
+        "--target",
+        "claude",
+        "--dest",
+        init_claude_str,
+    ]);
     assert_eq!(
         init_out.status.code(),
         Some(0),
@@ -219,7 +230,18 @@ fn cli_rejects_bad_flags_and_preserves_json_strict_exit_codes() {
     let ws = tmp.path().join("workspace");
     let ws_str = ws.to_str().unwrap();
 
-    let init_out = run_perac(&["--workspace", ws_str, "init", "--starter"]);
+    let init_claude = tmp.path().join("init-claude/.claude");
+    let init_claude_str = init_claude.to_str().unwrap();
+    let init_out = run_perac(&[
+        "--workspace",
+        ws_str,
+        "init",
+        "--starter",
+        "--target",
+        "claude",
+        "--dest",
+        init_claude_str,
+    ]);
     assert_eq!(init_out.status.code(), Some(0), "{}", stderr_str(&init_out));
 
     // 1. `perac --workspace <tmp> route --min 1.5` -> exit 2
@@ -358,7 +380,17 @@ fn cli_init_apply_hook_mcp_empty_non_clobber_dry_run_and_eval_prune_paths() {
     // 1. Empty init creates valid minimal workspace and check --quiet prints nothing on pass
     let empty_ws = tmp.path().join("empty-ws");
     let empty_str = empty_ws.to_str().unwrap();
-    let empty_init = run_perac(&["--workspace", empty_str, "init"]);
+    let empty_claude = tmp.path().join("empty-claude/.claude");
+    let empty_claude_str = empty_claude.to_str().unwrap();
+    let empty_init = run_perac(&[
+        "--workspace",
+        empty_str,
+        "init",
+        "--target",
+        "claude",
+        "--dest",
+        empty_claude_str,
+    ]);
     assert_eq!(
         empty_init.status.code(),
         Some(0),
@@ -385,7 +417,18 @@ fn cli_init_apply_hook_mcp_empty_non_clobber_dry_run_and_eval_prune_paths() {
     let custom_skill = "---\nname: code-review\ndescription: Use when reviewing a diff, branch or pull request before merge — find correctness, security and design problems, verify them against the code, and report them ordered by impact.\n---\n\n# Custom sentinel preserved\n";
     fs::write(partial_ws.join("skills/code-review/SKILL.md"), custom_skill).unwrap();
     let partial_str = partial_ws.to_str().unwrap();
-    let non_clobber = run_perac(&["--workspace", partial_str, "init", "--starter"]);
+    let partial_claude = tmp.path().join("partial-claude/.claude");
+    let partial_claude_str = partial_claude.to_str().unwrap();
+    let non_clobber = run_perac(&[
+        "--workspace",
+        partial_str,
+        "init",
+        "--starter",
+        "--target",
+        "claude",
+        "--dest",
+        partial_claude_str,
+    ]);
     assert_eq!(
         non_clobber.status.code(),
         Some(0),

@@ -476,3 +476,76 @@ fn starter_init_workspace_creates_empty_or_starter_without_clobbering() {
     assert_eq!(Catalog::names(&ws_starter, AssetType::Skill).len(), 13);
     assert_eq!(Catalog::names(&ws_starter, AssetType::Agent).len(), 1);
 }
+
+#[test]
+fn configure_git_hook_ignores_ancestor_repo_and_handles_dangling_links() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // 1. Nested workspace inside a parent git repository must NOT mutate parent repo hooksPath
+    let parent_repo = tmp.path().join("parent-repo");
+    fs::create_dir_all(&parent_repo).unwrap();
+    let git_ok = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&parent_repo)
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(git_ok, "git init failed");
+
+    let sub_ws_dir = parent_repo.join("sub-workspace");
+    let sub_ws = perac_core::starter::init_workspace(&sub_ws_dir, false).unwrap();
+    let sub_report = perac_core::starter::configure_git_hook(&sub_ws, true);
+    assert!(sub_report.ok);
+    assert!(!sub_report.enabled);
+    assert!(!sub_report.applied);
+    assert!(sub_report.status.contains("parent git repository"));
+    assert!(!sub_ws_dir.join("hooks/pre-commit").exists());
+
+    let parent_cfg = std::process::Command::new("git")
+        .args(["config", "--get", "core.hooksPath"])
+        .current_dir(&parent_repo)
+        .output()
+        .unwrap();
+    assert!(
+        !parent_cfg.status.success()
+            || String::from_utf8_lossy(&parent_cfg.stdout)
+                .trim()
+                .is_empty(),
+        "ancestor git core.hooksPath must stay unset"
+    );
+
+    // 2. Dangling links at hooks/pre-commit (escaping or internal) must not be followed or overwritten
+    let root_repo = tmp.path().join("root-repo");
+    let root_ws = perac_core::starter::init_workspace(&root_repo, false).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root_repo)
+            .status()
+            .is_ok_and(|s| s.success())
+    );
+    fs::create_dir_all(root_repo.join("hooks")).unwrap();
+    let outside_target = tmp.path().join("outside-target");
+    fs::create_dir_all(&outside_target).unwrap();
+    let hook_path = root_repo.join("hooks/pre-commit");
+    assert!(link_dir_for_test(&outside_target, &hook_path));
+    fs::remove_dir(&outside_target).unwrap();
+
+    let escape_report = perac_core::starter::configure_git_hook(&root_ws, true);
+    assert!(!escape_report.ok);
+    assert!(!escape_report.applied);
+
+    #[cfg(windows)]
+    let _ = fs::remove_dir(&hook_path);
+    #[cfg(unix)]
+    let _ = fs::remove_file(&hook_path);
+
+    let inside_target = root_repo.join("inside-gone");
+    fs::create_dir_all(&inside_target).unwrap();
+    assert!(link_dir_for_test(&inside_target, &hook_path));
+    fs::remove_dir(&inside_target).unwrap();
+
+    let internal_report = perac_core::starter::configure_git_hook(&root_ws, true);
+    assert!(!internal_report.ok);
+    assert!(!internal_report.applied);
+    assert!(internal_report.status.contains("symlink"));
+}

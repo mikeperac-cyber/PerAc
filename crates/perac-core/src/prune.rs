@@ -126,6 +126,22 @@ pub fn apply(ws: &Workspace, cards: &[PruneCard]) -> Result<Vec<String>, PeracEr
     Ok(deprecated)
 }
 
+/// Applies `PruneVerdict::Deprecate` verdicts to `INDEX.md`, refusing when `scan.files == 0`
+/// so missing transcript logs never trigger mass deprecation.
+pub fn apply_checked(
+    ws: &Workspace,
+    scan: &UsageScan,
+    cards: &[PruneCard],
+) -> Result<Vec<String>, PeracError> {
+    if scan.files == 0 {
+        return Err(PeracError::Validation(
+            "no transcripts found — refusing to apply prune without transcript evidence"
+                .to_string(),
+        ));
+    }
+    apply(ws, cards)
+}
+
 fn classify(
     status: Status,
     hits: u64,

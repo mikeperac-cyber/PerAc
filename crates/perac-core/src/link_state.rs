@@ -263,6 +263,11 @@ pub(crate) fn path_starts_with(path: &Path, base: &Path) -> bool {
     }
 }
 
+/// Returns `true` if `a` and `b` denote the same path after normalization (case-insensitive on Windows).
+pub(crate) fn same_normalized_path(a: &Path, b: &Path) -> bool {
+    path_starts_with(a, b) && path_starts_with(b, a)
+}
+
 /// Returns `true` if `target` resolves inside `ws.canonical_root()` or `ws.root()`.
 pub(crate) fn target_inside_workspace(ws: &Workspace, target: &Path) -> bool {
     path_starts_with(target, ws.canonical_root()) || path_starts_with(target, ws.root())

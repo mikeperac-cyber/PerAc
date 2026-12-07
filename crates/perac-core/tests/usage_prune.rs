@@ -498,4 +498,24 @@ fn usage_unused_and_deprecated_summaries_report_stale_and_retired_assets() {
     assert_eq!(deprecated.len(), 1);
     assert_eq!(deprecated[0].asset, "skills/retired");
     assert_eq!(deprecated[0].hits, 1);
+
+    // Zero-transcript safety guard in prune::apply_checked
+    let empty_scan = UsageScan {
+        files: 0,
+        lines: 0,
+        rows: Vec::new(),
+        unsupported_sources: vec!["cursor".to_string()],
+    };
+    let cards = prune::scorecard(&ws, &empty_scan, 0, Some(now_ms));
+    let before_index = fs::read_to_string(ws.confine("INDEX.md").unwrap()).unwrap();
+    let err = prune::apply_checked(&ws, &empty_scan, &cards)
+        .expect_err("apply_checked must refuse when scan.files == 0");
+    assert!(err.to_string().contains("no transcripts found"));
+    assert_eq!(
+        fs::read_to_string(ws.confine("INDEX.md").unwrap()).unwrap(),
+        before_index
+    );
+
+    let applied = prune::apply_checked(&ws, &scan, &cards).unwrap();
+    assert!(!applied.is_empty());
 }
