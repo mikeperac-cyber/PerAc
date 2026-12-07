@@ -20,7 +20,9 @@ pub struct Profile {
 impl Profile {
     /// Returns sorted profile names discovered under `profiles/*.json`.
     pub fn available(ws: &Workspace) -> Vec<String> {
-        let dir = ws.root().join("profiles");
+        let Ok(dir) = ws.confine("profiles") else {
+            return Vec::new();
+        };
         let Ok(entries) = fs::read_dir(dir) else {
             return Vec::new();
         };
@@ -31,8 +33,13 @@ impl Profile {
             let Some(name_str) = file_name.to_str() else {
                 continue;
             };
-            if entry.path().is_file()
-                && let Some(stem) = name_str.strip_suffix(".json")
+            if name_str.starts_with('.') {
+                continue;
+            }
+            if let Some(stem) = name_str.strip_suffix(".json")
+                && !stem.is_empty()
+                && let Ok(confined) = ws.confine(&format!("profiles/{stem}.json"))
+                && confined.is_file()
             {
                 names.push(stem.to_string());
             }

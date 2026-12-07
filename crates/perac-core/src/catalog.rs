@@ -101,7 +101,9 @@ impl Catalog {
 
     /// Lists sorted asset names of the requested type, skipping `_`, `.`, and `README.md`.
     pub fn names(ws: &Workspace, asset_type: AssetType) -> Vec<String> {
-        let dir = ws.root().join(asset_type.dir_name());
+        let Ok(dir) = ws.confine(asset_type.dir_name()) else {
+            return Vec::new();
+        };
         let Ok(entries) = fs::read_dir(dir) else {
             return Vec::new();
         };
@@ -115,17 +117,20 @@ impl Catalog {
             if name_str.starts_with('_') || name_str.starts_with('.') || name_str == "README.md" {
                 continue;
             }
-            let path = entry.path();
             match asset_type {
                 AssetType::Agent => {
-                    if path.is_file()
-                        && let Some(stem) = name_str.strip_suffix(".md")
+                    if let Some(stem) = name_str.strip_suffix(".md")
+                        && !stem.is_empty()
+                        && let Ok(confined) = ws.confine(&Self::path_of(asset_type, stem))
+                        && confined.is_file()
                     {
                         names.push(stem.to_string());
                     }
                 }
                 AssetType::Skill | AssetType::Mcp | AssetType::Plugin => {
-                    if path.is_dir() {
+                    if let Ok(confined) = ws.confine(&Self::path_of(asset_type, name_str))
+                        && confined.is_dir()
+                    {
                         names.push(name_str.to_string());
                     }
                 }

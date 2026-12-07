@@ -1,10 +1,31 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use perac_core::{
     AssetType, Catalog, HARNESS_NAMES, IndexRow, IndexTable, Profile, Status, Workspace,
     parse_frontmatter,
 };
+
+fn link_dir_for_test(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_dir(target, link).is_ok()
+            || std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &link.to_string_lossy(),
+                    &target.to_string_lossy(),
+                ])
+                .output()
+                .is_ok_and(|o| o.status.success())
+    }
+}
 
 #[test]
 fn frontmatter_and_index_escaped_pipes_roundtrip() {
@@ -130,20 +151,7 @@ fn confine_rejects_traversal_and_absolute_paths() {
     fs::create_dir_all(&skills_dir).unwrap();
     let escape_link = skills_dir.join("escape");
 
-    #[cfg(unix)]
-    let link_created = std::os::unix::fs::symlink(outside.path(), &escape_link).is_ok();
-    #[cfg(windows)]
-    let link_created = std::os::windows::fs::symlink_dir(outside.path(), &escape_link).is_ok()
-        || std::process::Command::new("cmd")
-            .args([
-                "/C",
-                "mklink",
-                "/J",
-                &escape_link.to_string_lossy(),
-                &outside.path().to_string_lossy(),
-            ])
-            .output()
-            .is_ok_and(|o| o.status.success());
+    let link_created = link_dir_for_test(outside.path(), &escape_link);
 
     assert!(
         link_created,
@@ -314,4 +322,119 @@ fn catalog_and_workspace_helpers_behave_consistently() {
         Catalog::describe(&ws, AssetType::Plugin, "pack-a").as_deref(),
         Some("Plugin pack A")
     );
+}
+
+#[test]
+fn catalog_names_and_profile_available_reject_escaping_links() {
+    let outside = tempfile::tempdir().unwrap();
+    let ext_skill = outside.path().join("ext-skill");
+    fs::create_dir_all(&ext_skill).unwrap();
+    fs::write(
+        ext_skill.join("SKILL.md"),
+        "---\nname: escape\ndescription: Use when escaping.\n---\n",
+    )
+    .unwrap();
+
+    let ext_skills_dir = outside.path().join("skills-dir");
+    fs::create_dir_all(ext_skills_dir.join("stolen")).unwrap();
+    fs::write(
+        ext_skills_dir.join("stolen/SKILL.md"),
+        "---\nname: stolen\ndescription: Use when stolen.\n---\n",
+    )
+    .unwrap();
+
+    let ext_profiles_dir = outside.path().join("profiles-dir");
+    fs::create_dir_all(&ext_profiles_dir).unwrap();
+    fs::write(
+        ext_profiles_dir.join("stolen.json"),
+        r#"{"description":"Stolen","skills":["*"]}"#,
+    )
+    .unwrap();
+
+    let ext_profile_file = outside.path().join("ext-profile.json");
+    fs::write(
+        &ext_profile_file,
+        r#"{"description":"External","skills":["*"]}"#,
+    )
+    .unwrap();
+
+    let ext_agent_file = outside.path().join("ext-agent.md");
+    fs::write(
+        &ext_agent_file,
+        "---\nname: escape\ndescription: Use when escaping.\n---\n",
+    )
+    .unwrap();
+
+    // Case 1: Escaping entry inside valid category directories.
+    let ws1_dir = tempfile::tempdir().unwrap();
+    let ws1_root = ws1_dir.path();
+    fs::create_dir_all(ws1_root.join("skills/local")).unwrap();
+    fs::write(
+        ws1_root.join("skills/local/SKILL.md"),
+        "---\nname: local\ndescription: Use when local.\n---\n",
+    )
+    .unwrap();
+    fs::create_dir_all(ws1_root.join("agents")).unwrap();
+    fs::write(
+        ws1_root.join("agents/local.md"),
+        "---\nname: local\ndescription: Use when local agent.\n---\n",
+    )
+    .unwrap();
+    fs::create_dir_all(ws1_root.join("profiles")).unwrap();
+    fs::write(
+        ws1_root.join("profiles/local.json"),
+        r#"{"description":"Local","skills":["*"]}"#,
+    )
+    .unwrap();
+
+    assert!(
+        link_dir_for_test(&ext_skill, &ws1_root.join("skills/escape")),
+        "test requires symlink or Windows junction support"
+    );
+
+    #[cfg(unix)]
+    let file_links_ok =
+        std::os::unix::fs::symlink(&ext_profile_file, ws1_root.join("profiles/escape.json"))
+            .is_ok()
+            && std::os::unix::fs::symlink(&ext_agent_file, ws1_root.join("agents/escape.md"))
+                .is_ok();
+    #[cfg(windows)]
+    let file_links_ok = std::os::windows::fs::symlink_file(
+        &ext_profile_file,
+        ws1_root.join("profiles/escape.json"),
+    )
+    .is_ok()
+        && std::os::windows::fs::symlink_file(&ext_agent_file, ws1_root.join("agents/escape.md"))
+            .is_ok();
+
+    let ws1 = Workspace::open(ws1_root.to_path_buf()).unwrap();
+    assert_eq!(Catalog::names(&ws1, AssetType::Skill), vec!["local"]);
+    assert!(
+        Catalog::assets(&ws1)
+            .iter()
+            .all(|asset| asset.name != "escape")
+    );
+    let local_profile = Profile::load(&ws1, "local").unwrap();
+    assert_eq!(local_profile.select(&ws1, AssetType::Skill), vec!["local"]);
+    if file_links_ok {
+        assert_eq!(Catalog::names(&ws1, AssetType::Agent), vec!["local"]);
+        assert_eq!(Profile::available(&ws1), vec!["local"]);
+    }
+
+    // Case 2: Entire category directories (`skills/` and `profiles/`) are escaping links.
+    let ws2_dir = tempfile::tempdir().unwrap();
+    let ws2_root = ws2_dir.path();
+    assert!(
+        link_dir_for_test(&ext_skills_dir, &ws2_root.join("skills")),
+        "test requires symlink or Windows junction support"
+    );
+    assert!(
+        link_dir_for_test(&ext_profiles_dir, &ws2_root.join("profiles")),
+        "test requires symlink or Windows junction support"
+    );
+
+    let ws2 = Workspace::open(ws2_root.to_path_buf()).unwrap();
+    assert!(Catalog::names(&ws2, AssetType::Skill).is_empty());
+    assert!(Catalog::assets(&ws2).is_empty());
+    assert!(Profile::available(&ws2).is_empty());
 }
