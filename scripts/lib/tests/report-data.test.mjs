@@ -48,6 +48,19 @@ test("coverage classifies every skill and agent, and the counts add up", () => {
   }
 });
 
+test("the snapshot names stale evidence and the window it expired on", () => {
+  const data = snapshot();
+  assert.equal(data.evidenceStale.days, evidence.STALE_DAYS);
+  assert.ok(Array.isArray(data.evidenceStale.rows));
+  for (const item of data.coverage) {
+    assert.equal(typeof item.stale, "boolean", item.path);
+    assert.ok(item.lastResult === null || /^\d{4}-\d{2}-\d{2}$/.test(item.lastResult), String(item.lastResult));
+  }
+  for (const row of data.evidenceStale.rows) {
+    assert.notEqual(data.coverage.find((item) => item.path === row.path)?.state, "result", "a stale result is not coverage");
+  }
+});
+
 test("the context budget prices the descriptions the harness carries", () => {
   const data = snapshot();
   assert.ok(data.budget.assets > 0);

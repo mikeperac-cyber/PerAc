@@ -364,11 +364,18 @@ const coverageLine = (coverage) => {
   return `${tally.result} with a recorded result, ${tally.task} with a task, ${tally.waiver} waived with "evals: none", ${tally.none} unaccounted`;
 };
 
-const evalsSection = (evals, evalTasks, unrecorded, coverage = []) => `
+const evalsSection = (evals, evalTasks, unrecorded, coverage = [], evidenceStale = null) => `
     <section class="card">
       <h2>Eval coverage</h2>
       <p class="summary">${evals.length} recorded result${evals.length === 1 ? "" : "s"} of ${evalTasks} task${evalTasks === 1 ? "" : "s"}</p>
       ${coverage.length ? `<p class="summary">Assets with evidence: ${coverageLine(coverage)}.</p>` : ""}
+      ${
+        evidenceStale?.rows?.length
+          ? `<p class="summary">Evidence older than ${evidenceStale.days} day${evidenceStale.days === 1 ? "" : "s"}: ${evidenceStale.rows
+              .map((row) => `${escapeHtml(row.path)} (last ${escapeHtml(row.last)})`)
+              .join(", ")}</p>`
+          : ""
+      }
       ${
         unrecorded.length
           ? `<p class="summary">Awaiting a first result: ${unrecorded.map(escapeHtml).join(", ")}</p>`
@@ -511,14 +518,6 @@ const sinceSection = (since) => {
     </section>`;
 };
 
-// The machine panels are opt-in, and an empty "last mentioned" cell otherwise reads as a
-// fact about the workspace. Name the flags that were not used, so "—" cannot be mistaken
-// for "never used".
-const scanNote = (stale, links) => {
-  const omitted = [!stale && "transcripts (--usage)", !links && "harness links (--links)"].filter(Boolean);
-  return omitted.length ? `<p class="scan-note">Not scanned: ${omitted.join(" and ")}.</p>` : "";
-};
-
 const catalogueSection = (catalogue) => {
   const types = [...new Set(catalogue.map((row) => row.type))].sort();
   return `
@@ -566,6 +565,14 @@ const catalogueSection = (catalogue) => {
     </section>`;
 };
 
+// The machine panels are opt-in, and an empty "last mentioned" cell otherwise reads as a
+// fact about the workspace. Name the flags that were not used, so "—" cannot be mistaken
+// for "never used".
+const scanNote = (stale, links) => {
+  const omitted = [!stale && "transcripts (--usage)", !links && "harness links (--links)"].filter(Boolean);
+  return omitted.length ? `<p class="scan-note">Not scanned: ${omitted.join(" and ")}.</p>` : "";
+};
+
 /**
  * render(data, { layout = "signal" } = {}) → string
  *
@@ -585,6 +592,7 @@ export function render(data, { layout = "signal" } = {}) {
     evalsUnrecorded = [],
     catalogue,
     coverage = [],
+    evidenceStale = null,
     budget = null,
     stale = null,
     links = null,
@@ -626,7 +634,7 @@ ${sinceSection(since)}
 </div>
 
 <div class="panels">
-  ${evalsSection(evals, evalTasks, evalsUnrecorded, coverage)}
+  ${evalsSection(evals, evalTasks, evalsUnrecorded, coverage, evidenceStale)}
   ${budgetSection(budget)}
 </div>
 

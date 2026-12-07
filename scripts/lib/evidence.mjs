@@ -12,6 +12,10 @@ import { names, pathOf } from "./catalog.mjs";
 
 export const DIR = path.join(root, "evals", "results");
 
+// The same window the usage scan uses: evidence older than this stops proving that an
+// asset still works today.
+export const STALE_DAYS = 90;
+
 export function files() {
   if (!fs.existsSync(DIR)) return [];
   return fs.readdirSync(DIR).filter((file) => file.endsWith(".md")).sort();
@@ -81,22 +85,36 @@ export function resultFile(task, date = new Date().toISOString().slice(0, 10)) {
 
 /**
  * Every skill and agent with how its evidence is met:
- * { type, name, key, path, state } where state is "result" | "task" | "waiver" | "none".
+ * { path, state, lastResult, stale }, where state is "result" | "task" | "waiver" | "none".
  *
  * A waiver used to be visible only as the absence of a problem, so an asset somebody
- * decided to leave untested read exactly like one nobody had noticed.
+ * decided to leave untested read exactly like one nobody had noticed. A recorded result
+ * is evidence only while it is fresh: older than `days`, it stops counting, the asset
+ * falls back to a task or a waiver, and `stale` names it for the report.
+ *
+ * `now` is injectable so a test can age the results instead of the calendar.
  */
-export function coverage() {
-  const recorded = assetPaths();
+export function coverage({ days = STALE_DAYS, now = Date.now() } = {}) {
   const tasked = taskedAssets();
+  const latest = new Map();
+  for (const result of results()) {
+    if (!result.asset || !result.date) continue;
+    const time = Date.parse(result.date);
+    if (!Number.isFinite(time)) continue;
+    const seen = latest.get(result.asset);
+    if (!seen || time > seen.time) latest.set(result.asset, { time, date: result.date });
+  }
+  const cutoff = days > 0 ? now - days * 86_400_000 : 0;
   return ["skill", "agent"].flatMap((type) =>
     names(type).map((name) => {
       const dir = type === "skill" ? "skills" : "agents";
       const key = `${dir}/${name}`;
       const entry = type === "skill" ? path.join(root, "skills", name, "SKILL.md") : path.join(root, "agents", `${name}.md`);
+      const last = latest.get(key) ?? null;
+      const fresh = last !== null && (cutoff === 0 || last.time >= cutoff);
       const waived = String(frontmatter(entry)?.evals ?? "").trim().toLowerCase() === "none";
-      const state = recorded.has(key) ? "result" : tasked.has(key) ? "task" : waived ? "waiver" : "none";
-      return { type, name, key, path: pathOf(type, name), state };
+      const state = fresh ? "result" : tasked.has(key) ? "task" : waived ? "waiver" : "none";
+      return { path: pathOf(type, name), state, lastResult: last ? last.date : null, stale: last !== null && !fresh };
     }),
   );
 }

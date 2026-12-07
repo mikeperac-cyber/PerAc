@@ -18,8 +18,9 @@ import { graph } from "./pipeline.mjs";
 import { scan } from "./usage.mjs";
 
 // "Not used in 90 days" is the same window the pruning docs suggest; it is only a
-// default, and the page says which window it used.
-export const STALE_DAYS = 90;
+// default, and the page says which window it used. Evidence expires on that window too,
+// so the constant lives in `evidence.mjs` and both panels read it.
+const STALE_DAYS = evidence.STALE_DAYS;
 
 const dayOf = (time) => (time ? new Date(time).toISOString().slice(0, 10) : null);
 
@@ -53,6 +54,7 @@ export function snapshot({ usage = false, mentioned = null, links = null } = {})
   const checked = review();
   const rows = index.rows();
   const results = evidence.results();
+  const coverage = evidence.coverage();
   const looked = mentioned ?? (usage ? mentions() : null);
   const measured = budget.measure();
   const carried = budget.carried(measured);
@@ -113,8 +115,13 @@ export function snapshot({ usage = false, mentioned = null, links = null } = {})
     // "1 result" read as though the workspace were covered when one task was.
     evalTasks: evidence.tasks().length,
     evalsUnrecorded: evidence.tasksWithoutResults(),
-    // Each asset's evidence, so a written waiver is visible instead of absent.
-    coverage: evidence.coverage(),
+    // Each asset's evidence, so a written waiver is visible instead of absent, and an
+    // old result is named rather than silently counted.
+    coverage,
+    evidenceStale: {
+      days: STALE_DAYS,
+      rows: coverage.filter((item) => item.stale).map((item) => ({ path: item.path, last: item.lastResult })),
+    },
     catalogue,
     budget: {
       tokens: budget.total(carried),

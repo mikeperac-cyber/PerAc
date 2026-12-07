@@ -123,6 +123,15 @@ test("coverage counts results, tasks, waivers and the unaccounted", () => {
   assert.match(html, /1 with a recorded result, 0 with a task, 1 waived with "evals: none", 1 unaccounted/);
 });
 
+test("stale evidence is named with its age, not counted as coverage", () => {
+  const html = render(
+    data({ evidenceStale: { days: 90, rows: [{ path: "skills/a", last: "2026-01-05" }] } }),
+  );
+  assert.match(html, /Evidence older than 90 days/);
+  assert.match(html, /skills\/a \(last 2026-01-05\)/);
+  assert.doesNotMatch(render(data()), /Evidence older than/);
+});
+
 test("the context budget names its cost and the pairs a harness cannot tell apart", () => {
   const html = render(
     data({
