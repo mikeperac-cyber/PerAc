@@ -1213,3 +1213,58 @@ fn import_handles_frontmatterless_agent_plugin_pack_and_atomic_conflict_rollback
     .unwrap();
     assert!(load_and_verify_pack(&bad_ver_path).is_err());
 }
+
+#[test]
+fn import_preserves_nested_indented_frontmatter_blocks() {
+    let ws_dir = tempfile::tempdir().unwrap();
+    let ws = init_workspace(ws_dir.path(), false).unwrap();
+
+    let src_dir = tempfile::tempdir().unwrap();
+    let skill_dir = src_dir.path().join("Nested_Skill");
+    fs::create_dir_all(&skill_dir).unwrap();
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nmetadata:\n  name: Display Name\n  description: Nested helper metadata\n  evals: custom-nested\n---\n\n# Nested Skill\n\nFormats nested YAML configurations safely.\n",
+    )
+    .unwrap();
+
+    let imported = run_import(
+        &ws,
+        &ImportOptions {
+            source: skill_dir.to_string_lossy().into_owned(),
+            apply: true,
+            ..Default::default()
+        },
+    )
+    .expect("import with nested metadata block should succeed");
+    assert!(imported.applied);
+    assert_eq!(imported.assets[0].name, "nested-skill");
+
+    let written = fs::read_to_string(ws_dir.path().join("skills/nested-skill/SKILL.md")).unwrap();
+    assert!(
+        written.contains(
+            "metadata:\n  name: Display Name\n  description: Nested helper metadata\n  evals: custom-nested\n"
+        ),
+        "nested indented metadata block must remain intact, got:\n{written}"
+    );
+    assert!(
+        written.contains("\nname: nested-skill\n")
+            || written.starts_with("---\nname: nested-skill\n"),
+        "expected top-level name: nested-skill in:\n{written}"
+    );
+    assert!(
+        written.contains("\ndescription: Use when formats nested YAML configurations safely.\n"),
+        "expected normalized top-level description in:\n{written}"
+    );
+    assert!(
+        written.contains("\nevals: none\n"),
+        "expected top-level evals: none in:\n{written}"
+    );
+
+    let check_report = checks::run(&ws);
+    assert!(
+        check_report.ok,
+        "workspace must pass checks::run: {:?}",
+        check_report.problems
+    );
+}

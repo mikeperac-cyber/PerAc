@@ -135,12 +135,15 @@ fn clear_readonly_recursive(dir: &Path) {
     for entry in entries.flatten() {
         let path = entry.path();
         if let Ok(meta) = fs::symlink_metadata(&path) {
+            if is_link_or_junction(&path, &meta) {
+                continue;
+            }
             let mut perms = meta.permissions();
             if perms.readonly() {
                 perms.set_readonly(false);
                 let _ = fs::set_permissions(&path, perms);
             }
-            if meta.is_dir() && !meta.file_type().is_symlink() {
+            if meta.is_dir() {
                 clear_readonly_recursive(&path);
             }
         }
@@ -1799,7 +1802,7 @@ fn normalize_markdown_asset(
 
         for line in fm_lines {
             if let Some((key, _)) = line.split_once(':') {
-                match key.trim() {
+                match key {
                     "name" => {
                         updated_fm.push(format!("name: {slug}"));
                         wrote_name = true;
@@ -2088,7 +2091,7 @@ fn rewrite_eval_task_asset(raw: &str, slug_ref: &str) -> String {
     updated.push("---".to_string());
     for line in fm_lines {
         if let Some((key, _)) = line.split_once(':')
-            && key.trim() == "asset"
+            && key == "asset"
         {
             updated.push(format!("asset: {slug_ref}"));
         } else {
