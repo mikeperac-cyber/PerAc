@@ -11,6 +11,7 @@ Zero Node.js or Bun runtime dependency.
 | `Cargo.toml`, `Cargo.lock` | Rust workspace manifest and pinned dependency lockfile (`edition = "2024"`) |
 | `crates/perac-core/` | Pure domain library (single source of truth for workspace parsing, checks, budgeting, 4-harness sync/doctor, transcript usage/pruning, Ollama routing/evals, stdio MCP, and starter materialization) |
 | `crates/perac-cli/` | `perac` CLI binary (10 subcommands, clap parsing, exit codes, human/JSON formatting) |
+| `apps/perac-desktop/` | Tauri v2 desktop app (`src-tauri/` Rust backend calling `perac-core` + `src/` React/TypeScript/Vite UI) |
 | `templates/starter/` | Embedded optional starter workspace (13 software-building skills, `asset-auditor` agent, `build`/`web`/`all` profiles, routing cases, and eval tasks) |
 | `docs/vision.md` | Product vision and architecture specification |
 
@@ -77,9 +78,35 @@ perac mcp
 - `asset_changelog` — list recent git commits touching the workspace or an asset
 - `check_workspace` — run workspace validation rules and return structured findings
 
+## Desktop app (`apps/perac-desktop/`)
+
+`apps/perac-desktop/` packages a native Tauri v2 desktop application whose Rust backend (`src-tauri/`) calls `perac-core` directly alongside a React + TypeScript + Vite UI (`src/`).
+
+Features:
+
+- **System tray & minimize-to-tray:** quick actions for `Open PerAc`, `Sync All Harnesses`, `Run Doctor`, and `Quit`, plus a live health status tooltip.
+- **Background filesystem watcher & notifications:** debounced watching across the active workspace and 4 harness target directories (`claude`, `codex`, `cursor`, `gemini`), pushing live `perac://health-updated` events to the UI and sending native desktop notifications on health drift or error transitions.
+- **4 workspace views & onboarding:**
+  - **Overview:** workspace check findings, standing context token budget, and 4-harness sync & doctor controls.
+  - **Catalogue:** search/filter skills, agents, MCP servers, plugins, and profiles; toggle asset status and profile membership; import skills; and open assets in the default editor.
+  - **Routing & Evals:** run lexical or Ollama prompt routing, execute eval suites, and record manual verdict overrides.
+  - **Usage & Pruning:** inspect transcript usage across Claude, Codex, Cursor, and Gemini logs, and dry-run or apply stale-asset pruning.
+
+Frontend development, testing, and building (requires Node.js and `pnpm`; Linux builds also require Tauri v2 system libraries `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `libssl-dev`, and `patchelf`):
+
+```bash
+pnpm --dir apps/perac-desktop install
+pnpm --dir apps/perac-desktop dev     # Vite dev server on http://localhost:5173
+pnpm --dir apps/perac-desktop test    # Vitest suite
+pnpm --dir apps/perac-desktop build   # Typecheck (tsc --noEmit) + Vite production bundle
+cargo build -p perac-desktop          # Compile the Tauri Rust shell
+```
+
 ## Verification
 
 ```bash
+pnpm --dir apps/perac-desktop test
+pnpm --dir apps/perac-desktop build
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
