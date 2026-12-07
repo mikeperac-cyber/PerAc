@@ -3,16 +3,26 @@
 pub mod budget;
 pub mod catalog;
 pub mod checks;
+pub mod doctor;
+pub mod harness;
 pub mod index;
+pub mod link_state;
 pub mod profiles;
+pub mod sync;
 pub mod text;
 pub mod workspace;
 
 pub use budget::{BudgetItem, Collision, ProfileBudget};
 pub use catalog::{Asset, AssetType, Catalog};
 pub use checks::{CheckReport, Finding, Severity};
+pub use doctor::{DoctorOptions, DoctorReport, HarnessHealth, RepairItem};
+pub use harness::{
+    HarnessAdapter, HarnessKind, McpCheckState, McpRegistrationStatus, McpServerSpec,
+};
 pub use index::{IndexRow, IndexTable, Status};
+pub use link_state::LinkStatus;
 pub use profiles::Profile;
+pub use sync::{SyncAction, SyncOptions, SyncReport};
 pub use workspace::{HARNESS_NAMES, Workspace, parse_frontmatter};
 
 /// Errors returned by `perac-core` operations.
