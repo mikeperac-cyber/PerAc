@@ -4,11 +4,14 @@ pub mod budget;
 pub mod catalog;
 pub mod checks;
 pub mod doctor;
+pub mod evals;
 pub mod harness;
 pub mod index;
 pub mod link_state;
 pub mod profiles;
+pub mod provider;
 pub mod prune;
+pub mod route;
 pub mod sync;
 pub mod text;
 pub mod usage;
@@ -18,13 +21,18 @@ pub use budget::{BudgetItem, Collision, ProfileBudget};
 pub use catalog::{Asset, AssetType, Catalog};
 pub use checks::{CheckReport, Finding, Severity};
 pub use doctor::{DoctorOptions, DoctorReport, HarnessHealth, RepairItem};
+pub use evals::{
+    CriterionGrade, EvalRunOptions, EvalRunResult, EvalTask, EvalTaskSet, EvalVerdict, JudgeVerdict,
+};
 pub use harness::{
     HarnessAdapter, HarnessKind, McpCheckState, McpRegistrationStatus, McpServerSpec,
 };
 pub use index::{IndexRow, IndexTable, Status};
 pub use link_state::LinkStatus;
 pub use profiles::Profile;
+pub use provider::{GenerateRequest, LlmProvider, OllamaProvider};
 pub use prune::{PruneCard, PruneVerdict};
+pub use route::{ConfusionPair, RouteCase, RouteCaseResult, RouteReport, RouteSuite};
 pub use sync::{SyncAction, SyncOptions, SyncReport};
 pub use usage::{UsageOptions, UsageRow, UsageScan, UsageSource};
 pub use workspace::{HARNESS_NAMES, Workspace, parse_frontmatter};
