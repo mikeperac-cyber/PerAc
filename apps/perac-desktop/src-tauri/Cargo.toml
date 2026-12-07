@@ -9,6 +9,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 dirs = "6"
+notify = "8"
+notify-debouncer-mini = "0.7"
 perac-core = { path = "../../../crates/perac-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

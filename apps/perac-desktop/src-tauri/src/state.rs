@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use perac_core::provider::OllamaProvider;
 use perac_core::{PeracError, Workspace};
@@ -47,6 +48,7 @@ impl AppSettings {
 pub struct MutationGuard {
     mutating: Arc<AtomicBool>,
     depth: Arc<Mutex<usize>>,
+    last_mutation_at: Arc<Mutex<Option<Instant>>>,
 }
 
 impl Drop for MutationGuard {
@@ -54,6 +56,11 @@ impl Drop for MutationGuard {
         let mut depth = self.depth.lock().unwrap_or_else(|e| e.into_inner());
         *depth = depth.saturating_sub(1);
         if *depth == 0 {
+            let mut ts = self
+                .last_mutation_at
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *ts = Some(Instant::now());
             self.mutating.store(false, Ordering::SeqCst);
         }
     }
@@ -64,6 +71,7 @@ struct AppStateInner {
     settings_path: PathBuf,
     mutating: Arc<AtomicBool>,
     mutation_depth: Arc<Mutex<usize>>,
+    last_mutation_at: Arc<Mutex<Option<Instant>>>,
 }
 
 /// Shared application state managed across Tauri commands, tray, and filesystem watcher.
@@ -100,6 +108,7 @@ impl AppState {
                 settings_path,
                 mutating: Arc::new(AtomicBool::new(false)),
                 mutation_depth: Arc::new(Mutex::new(0)),
+                last_mutation_at: Arc::new(Mutex::new(None)),
             }),
         }
     }
@@ -153,12 +162,26 @@ impl AppState {
         MutationGuard {
             mutating: Arc::clone(&self.inner.mutating),
             depth: Arc::clone(&self.inner.mutation_depth),
+            last_mutation_at: Arc::clone(&self.inner.last_mutation_at),
         }
     }
 
     /// Returns `true` if at least one [`MutationGuard`] is currently active.
     pub fn is_mutating(&self) -> bool {
         self.inner.mutating.load(Ordering::SeqCst)
+    }
+
+    /// Returns `true` if a mutation is active or completed within `quiet_window`.
+    pub fn is_in_mutation_quiet_window(&self, quiet_window: Duration) -> bool {
+        if self.is_mutating() {
+            return true;
+        }
+        let guard = self
+            .inner
+            .last_mutation_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.is_some_and(|at| Instant::now().saturating_duration_since(at) < quiet_window)
     }
 }
 

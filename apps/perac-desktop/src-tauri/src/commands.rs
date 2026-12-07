@@ -120,14 +120,17 @@ fn open_configured_workspace(state: &AppState) -> Result<Workspace, String> {
     Workspace::open(path).map_err(map_err)
 }
 
-fn workspace_status_for_path(path: &Path) -> WorkspaceStatus {
-    let initialized = path.is_dir()
+pub(crate) fn workspace_is_initialized(path: &Path) -> bool {
+    path.is_dir()
         && (path.join("INDEX.md").is_file()
             || path.join("skills").is_dir()
             || path.join("agents").is_dir()
-            || path.join("profiles").is_dir());
+            || path.join("profiles").is_dir())
+}
+
+fn workspace_status_for_path(path: &Path) -> WorkspaceStatus {
     let display = path.to_string_lossy().into_owned();
-    if initialized {
+    if workspace_is_initialized(path) {
         WorkspaceStatus::Ready { path: display }
     } else {
         WorkspaceStatus::Uninitialized {
