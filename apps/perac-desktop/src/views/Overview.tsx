@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   HARNESS_ORDER,
+  generateReport,
   getGuide,
   openInEditor,
   repairHarnesses,
@@ -14,10 +15,17 @@ import {
   type HarnessHealth,
   type HarnessKind,
   type OverviewDto,
+  type ReportFormat,
   type Severity,
+  type SyncMode,
   type SyncReport,
 } from "../api";
-import { healthScoreTone } from "./viewHelpers";
+import {
+  buildSparklinePath,
+  formatTokenSavings,
+  healthScoreTone,
+  trustGradeTone,
+} from "./viewHelpers";
 
 export type AppNavTab = "overview" | "guidance" | "catalogue" | "routing" | "usage";
 
@@ -25,6 +33,9 @@ interface OverviewProps {
   overview: OverviewDto | null;
   loading: boolean;
   budgetLimit: number | null;
+  openReportRequested?: boolean;
+  onConsumeOpenReport?: () => void;
+  onOpenSecurityAudit?: () => void;
   onRefresh: () => Promise<void>;
   onNavigate: (tab: AppNavTab) => void;
   onError: (err: unknown) => void;
@@ -89,11 +100,15 @@ export function OverviewView({
   overview,
   loading,
   budgetLimit,
+  openReportRequested,
+  onConsumeOpenReport,
+  onOpenSecurityAudit,
   onRefresh,
   onNavigate,
   onError,
 }: OverviewProps) {
   const [selectedProfile, setSelectedProfile] = useState<string>("");
+  const [syncMode, setSyncMode] = useState<SyncMode>("full");
   const [severityFilter, setSeverityFilter] = useState<Severity | "all">("all");
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionOutput, setActionOutput] = useState<ActionOutput | null>(null);
@@ -101,10 +116,54 @@ export function OverviewView({
   const [liveGuide, setLiveGuide] = useState<GuideReport | null>(null);
   const [loadingUsageGuide, setLoadingUsageGuide] = useState(false);
   const [copiedActionId, setCopiedActionId] = useState<string | null>(null);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportFormat, setReportFormat] = useState<ReportFormat>("svg");
+  const reportFormatRef = useRef<ReportFormat>("svg");
+  reportFormatRef.current = reportFormat;
+  const [reportContent, setReportContent] = useState<string | null>(null);
+  const [loadingReport, setLoadingReport] = useState(false);
+  const [copiedReport, setCopiedReport] = useState(false);
 
   useEffect(() => {
     setLiveGuide(null);
   }, [overview]);
+
+  useEffect(() => {
+    if (!overview) {
+      return;
+    }
+    const present = overview.doctor.per_harness.filter((h) => h.present);
+    if (present.length > 0 && present.every((h) => h.sync_mode === "lazy")) {
+      setSyncMode("lazy");
+    }
+  }, [overview]);
+
+  const loadReport = useCallback(
+    async (format: ReportFormat) => {
+      setReportFormat(format);
+      reportFormatRef.current = format;
+      setReportOpen(true);
+      setLoadingReport(true);
+      setCopiedReport(false);
+      try {
+        const rendered = await generateReport(format);
+        setReportContent(rendered);
+      } catch (err) {
+        onError(err);
+      } finally {
+        setLoadingReport(false);
+      }
+    },
+    [onError],
+  );
+
+  useEffect(() => {
+    if (!openReportRequested) {
+      return;
+    }
+    onConsumeOpenReport?.();
+    void loadReport(reportFormatRef.current);
+  }, [openReportRequested, onConsumeOpenReport, loadReport]);
 
   const rankedFindings = useMemo(
     () => (overview ? sortFindings(overview.checks.details) : []),
@@ -128,6 +187,7 @@ export function OverviewView({
         byTarget.get(target) ?? {
           target,
           present: false,
+          sync_mode: "full" as SyncMode,
           linked: 0,
           missing: 0,
           dangling: 0,
@@ -140,6 +200,16 @@ export function OverviewView({
     );
   }, [overview]);
 
+  const detectedHarnesses = useMemo(
+    () => orderedHarnesses.filter((h) => h.present),
+    [orderedHarnesses],
+  );
+
+  const uninstalledHarnesses = useMemo(
+    () => orderedHarnesses.filter((h) => !h.present),
+    [orderedHarnesses],
+  );
+
   const totalDriftedOrDangling = useMemo(
     () =>
       orderedHarnesses.reduce(
@@ -151,9 +221,8 @@ export function OverviewView({
 
   const healthyHarnesses = useMemo(
     () =>
-      orderedHarnesses.filter(
+      detectedHarnesses.filter(
         (h) =>
-          h.present &&
           h.drifted === 0 &&
           h.dangling === 0 &&
           h.missing === 0 &&
@@ -161,7 +230,27 @@ export function OverviewView({
           h.orphan === 0 &&
           h.copy === 0,
       ).length,
-    [orderedHarnesses],
+    [detectedHarnesses],
+  );
+
+  const healthTrendPath = useMemo(
+    () =>
+      buildSparklinePath(
+        (overview?.history ?? []).map((s) => s.health_score),
+        140,
+        36,
+      ),
+    [overview],
+  );
+
+  const trustTrendPath = useMemo(
+    () =>
+      buildSparklinePath(
+        (overview?.history ?? []).map((s) => s.trust_score),
+        140,
+        36,
+      ),
+    [overview],
   );
 
   const maxProfileTokens = useMemo(() => {
@@ -190,20 +279,48 @@ export function OverviewView({
   const activeGuide = liveGuide ?? overview.guide;
   const clampedScore = Math.max(0, Math.min(100, activeGuide.health_score));
   const scoreTone = healthScoreTone(clampedScore);
+  const trustTone = trustGradeTone(overview.audit.grade);
+  const tokenSavings = formatTokenSavings(
+    overview.totalTokens,
+    overview.lazyTokens,
+  );
   const ringOffset = RING_CIRCUMFERENCE * (1 - clampedScore / 100);
+
+  function handleGenerateReport(format: ReportFormat) {
+    return loadReport(format);
+  }
+
+  async function handleCopyReport() {
+    if (!reportContent || !navigator.clipboard?.writeText) {
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(reportContent);
+      setCopiedReport(true);
+      window.setTimeout(() => setCopiedReport(false), 1800);
+    } catch (err) {
+      onError(err);
+    }
+  }
 
   async function handleSync(target: HarnessKind | null, apply: boolean) {
     const key = `sync-${target ?? "all"}-${apply ? "apply" : "dry"}`;
     setBusyAction(key);
     try {
       const profile = selectedProfile || null;
-      const report = await syncHarnesses({ target, profile, apply });
+      const report = await syncHarnesses({
+        target,
+        profile,
+        apply,
+        mode: syncMode,
+      });
       const targetLabel = target ?? "All Harnesses";
       const profileSuffix = profile ? ` (profile: ${profile})` : "";
+      const modeSuffix = ` [${syncMode}]`;
       setShowSkipped(false);
       setActionOutput({
         kind: "sync",
-        label: `${apply ? "Sync Applied" : "Sync Dry-Run Preview"} — ${targetLabel}${profileSuffix}`,
+        label: `${apply ? "Sync Applied" : "Sync Dry-Run Preview"} — ${targetLabel}${profileSuffix}${modeSuffix}`,
         report,
       });
       if (apply) {
@@ -360,6 +477,22 @@ export function OverviewView({
             Review Usage &amp; Prune →
           </button>
         );
+      case "fix-security":
+        return (
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() => {
+              if (onOpenSecurityAudit) {
+                onOpenSecurityAudit();
+              } else {
+                onNavigate("catalogue");
+              }
+            }}
+          >
+            Inspect Security Audit →
+          </button>
+        );
       case "fix-check":
       case "inspect-plugin":
         return action.target_asset ? (
@@ -391,11 +524,25 @@ export function OverviewView({
             <div>
               <h2 className="section-title">Workspace Health Score</h2>
               <p className="section-subtitle">
-                5-pillar diagnostic combining hygiene, harness wiring, token
-                budget, eval proof, and transcript utilization.
+                6-pillar diagnostic combining hygiene, harness wiring, token
+                budget, security, eval proof, and transcript utilization.
               </p>
             </div>
             <div className="toolbar-group">
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={loadingReport}
+                onClick={() => {
+                  if (reportOpen) {
+                    setReportOpen(false);
+                  } else {
+                    void handleGenerateReport(reportFormat);
+                  }
+                }}
+              >
+                {reportOpen ? "Hide Badge / Report" : "Export Badge / Report"}
+              </button>
               <button
                 type="button"
                 className="btn btn-sm"
@@ -452,6 +599,20 @@ export function OverviewView({
               </div>
 
               <div className="health-ring-meta">
+                <button
+                  type="button"
+                  className={`badge badge-${trustTone} badge-btn`}
+                  title={`${overview.audit.files_scanned} files scanned · ${overview.audit.findings.length} finding(s)`}
+                  onClick={() => {
+                    if (onOpenSecurityAudit) {
+                      onOpenSecurityAudit();
+                    } else {
+                      onNavigate("catalogue");
+                    }
+                  }}
+                >
+                  Trust {overview.audit.trust_score}/100 ({overview.audit.grade})
+                </button>
                 <span className="badge badge-neutral">
                   {activeGuide.active_assets} active asset(s)
                 </span>
@@ -471,6 +632,60 @@ export function OverviewView({
                     ? `${Math.round(activeGuide.routing_accuracy * 100)}% route`
                     : "No routes"}
                 </span>
+              </div>
+
+              <div className="sparkline-grid" aria-label="Health and Trust trends">
+                <div className="sparkline-card">
+                  <div className="sparkline-head">
+                    <span>Health Trend</span>
+                    <span className="mono">{overview.history.length} pts</span>
+                  </div>
+                  {overview.history.length >= 2 && healthTrendPath ? (
+                    <svg
+                      className="sparkline-svg"
+                      viewBox="0 0 140 36"
+                      role="img"
+                      aria-label={`Health score trend over ${overview.history.length} snapshots`}
+                    >
+                      <path
+                        className={`sparkline-line ${scoreTone}`}
+                        d={healthTrendPath}
+                      />
+                    </svg>
+                  ) : (
+                    <span className="sparkline-empty">
+                      {overview.history.length === 1
+                        ? "1 snapshot recorded"
+                        : "No history yet"}
+                    </span>
+                  )}
+                </div>
+
+                <div className="sparkline-card">
+                  <div className="sparkline-head">
+                    <span>Trust Trend</span>
+                    <span className="mono">{overview.history.length} pts</span>
+                  </div>
+                  {overview.history.length >= 2 && trustTrendPath ? (
+                    <svg
+                      className="sparkline-svg"
+                      viewBox="0 0 140 36"
+                      role="img"
+                      aria-label={`Trust score trend over ${overview.history.length} snapshots`}
+                    >
+                      <path
+                        className={`sparkline-line ${trustTone}`}
+                        d={trustTrendPath}
+                      />
+                    </svg>
+                  ) : (
+                    <span className="sparkline-empty">
+                      {overview.history.length === 1
+                        ? "1 snapshot recorded"
+                        : "No history yet"}
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -576,6 +791,73 @@ export function OverviewView({
         </div>
       </section>
 
+      {reportOpen && (
+        <section className="card report-preview-box" aria-label="Workspace badge and report export">
+          <div className="section-header">
+            <div>
+              <h2 className="section-title">Shareable Badge &amp; Report</h2>
+              <p className="section-subtitle">
+                Path-scrubbed SVG shield badge, Markdown summary, or JSON snapshot generated by <code className="mono">perac-core</code>.
+              </p>
+            </div>
+            <div className="toolbar-group">
+              <div className="filter-pills" role="group" aria-label="Report format">
+                {(
+                  [
+                    ["svg", "SVG Badge"],
+                    ["markdown", "Markdown"],
+                    ["json", "JSON"],
+                  ] as const
+                ).map(([fmt, label]) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    className={`btn btn-sm ${reportFormat === fmt ? "btn-primary" : ""}`}
+                    disabled={loadingReport}
+                    onClick={() => void handleGenerateReport(fmt)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={!reportContent || loadingReport}
+                onClick={() => void handleCopyReport()}
+              >
+                {copiedReport ? "Copied" : "Copy"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => setReportOpen(false)}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+
+          {loadingReport ? (
+            <div className="empty-state">Generating report…</div>
+          ) : reportContent ? (
+            <div className="report-body">
+              {reportFormat === "svg" && (
+                <div className="report-svg-preview">
+                  <img
+                    src={`data:image/svg+xml;utf8,${encodeURIComponent(reportContent)}`}
+                    alt="PerAc workspace health and trust badge"
+                  />
+                </div>
+              )}
+              <pre className="eval-output-pre report-code-pre">
+                {reportContent}
+              </pre>
+            </div>
+          ) : null}
+        </section>
+      )}
+
       <section className="kpi-grid" aria-label="Workspace KPIs">
         <div className="card kpi-card">
           <span className="kpi-label">Validation Checks</span>
@@ -604,6 +886,9 @@ export function OverviewView({
           <div className="kpi-value">{overview.totalTokens} tok</div>
           <div className="kpi-meta">
             <span>{overview.activeAssets} carried assets</span>
+            <span className="badge badge-info mono">
+              Lazy: {tokenSavings.label}
+            </span>
             {budgetLimit !== null ? (
               <span
                 className={overBudget ? "badge badge-err" : "badge badge-ok"}
@@ -620,8 +905,15 @@ export function OverviewView({
 
         <div className="card kpi-card">
           <span className="kpi-label">Harness Links</span>
-          <div className="kpi-value">{healthyHarnesses} / 4 healthy</div>
+          <div className="kpi-value">
+            {detectedHarnesses.length > 0
+              ? `${healthyHarnesses} / ${detectedHarnesses.length} healthy`
+              : "0 / 8 detected"}
+          </div>
           <div className="kpi-meta">
+            <span className="badge badge-neutral">
+              {detectedHarnesses.length} / {HARNESS_ORDER.length} detected
+            </span>
             <span
               className={
                 totalDriftedOrDangling > 0
@@ -667,13 +959,36 @@ export function OverviewView({
       <section className="card" aria-label="Harness link health">
         <div className="section-header">
           <div>
-            <h2 className="section-title">Harness Link Health &amp; Sync</h2>
+            <h2 className="section-title">
+              Harness Link Health &amp; Sync ({detectedHarnesses.length}/8 detected)
+            </h2>
             <p className="section-subtitle">
               Dry-run previews planned link/file actions without touching disk;
-              Apply writes changes with timestamped backups.
+              Apply writes changes with timestamped backups.{" "}
+              <span className="mono">
+                Lazy mode saves: {tokenSavings.label}
+              </span>
             </p>
           </div>
           <div className="toolbar-group">
+            <div className="filter-pills" role="group" aria-label="Sync mode">
+              <button
+                type="button"
+                className={`btn btn-sm ${syncMode === "full" ? "btn-primary" : ""}`}
+                disabled={busyAction !== null}
+                onClick={() => setSyncMode("full")}
+              >
+                Full Mode
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${syncMode === "lazy" ? "btn-primary" : ""}`}
+                disabled={busyAction !== null}
+                onClick={() => setSyncMode("lazy")}
+              >
+                Lazy Mode (-{tokenSavings.savingsPct}%)
+              </button>
+            </div>
             <select
               className="select"
               aria-label="Sync profile scope"
@@ -724,12 +1039,23 @@ export function OverviewView({
         </div>
 
         <div className="harness-grid">
-          {orderedHarnesses.map((h) => {
+          {detectedHarnesses.map((h) => {
             const status = harnessCardStatus(h);
             return (
               <div key={h.target} className="card harness-card">
                 <div className="harness-card-head">
-                  <span className="harness-name">{h.target}</span>
+                  <div className="toolbar-group">
+                    <span className="harness-name">{h.target}</span>
+                    <span
+                      className={
+                        h.sync_mode === "lazy"
+                          ? "badge badge-info"
+                          : "badge badge-neutral"
+                      }
+                    >
+                      {h.sync_mode}
+                    </span>
+                  </div>
                   <span className={status.badgeClass}>{status.label}</span>
                 </div>
                 <div className="harness-metrics">
@@ -797,6 +1123,45 @@ export function OverviewView({
             );
           })}
         </div>
+
+        {uninstalledHarnesses.length > 0 && (
+          <div className="uninstalled-harnesses-section">
+            <div className="control-label" style={{ marginBottom: 8 }}>
+              Uninstalled / Not Detected Harnesses ({uninstalledHarnesses.length})
+            </div>
+            <div className="harness-grid harness-grid-compact">
+              {uninstalledHarnesses.map((h) => (
+                <div
+                  key={h.target}
+                  className="card harness-card harness-card-uninstalled"
+                >
+                  <div className="harness-card-head">
+                    <span className="harness-name">{h.target}</span>
+                    <span className="badge badge-neutral">Not detected</span>
+                  </div>
+                  <div className="harness-card-actions">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={busyAction !== null}
+                      onClick={() => void handleSync(h.target, false)}
+                    >
+                      Preview
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={busyAction !== null}
+                      onClick={() => void handleSync(h.target, true)}
+                    >
+                      Initialize &amp; Sync
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {(overview.doctor.errors.length > 0 ||
           overview.doctor.warnings.length > 0) && (

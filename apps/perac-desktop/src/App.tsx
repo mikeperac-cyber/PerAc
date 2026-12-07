@@ -36,6 +36,7 @@ import { OverviewView, type AppNavTab } from "./views/Overview";
 import {
   createSingleFlightRunner,
   healthScoreTone,
+  trustGradeTone,
   type SingleFlightRunner,
 } from "./views/viewHelpers";
 
@@ -95,6 +96,10 @@ export function App() {
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [openReportRequested, setOpenReportRequested] = useState(false);
+  const [openSecurityRequested, setOpenSecurityRequested] = useState(false);
+  const [openImportRequested, setOpenImportRequested] = useState(false);
+  const [focusHooksRequested, setFocusHooksRequested] = useState(false);
   const [externalPluginSync, setExternalPluginSync] = useState<{
     plugin: string;
     report: SyncReport;
@@ -281,6 +286,10 @@ export function App() {
       workspaceStatusRef.current = nextStatus;
       setWorkspaceStatus(nextStatus);
       setExternalPluginSync(null);
+      setOpenReportRequested(false);
+      setOpenSecurityRequested(false);
+      setOpenImportRequested(false);
+      setFocusHooksRequested(false);
       if (isUninitialized(nextStatus)) {
         setOnboardingPath(nextStatus.suggestedPath);
         setOverview(null);
@@ -356,6 +365,27 @@ export function App() {
     [applyWorkspaceStatus, refreshWorkspaceData],
   );
 
+  const consumeOpenReport = useCallback(() => {
+    setOpenReportRequested(false);
+  }, []);
+
+  const consumeOpenSecurity = useCallback(() => {
+    setOpenSecurityRequested(false);
+  }, []);
+
+  const consumeOpenImport = useCallback(() => {
+    setOpenImportRequested(false);
+  }, []);
+
+  const consumeFocusHooks = useCallback(() => {
+    setFocusHooksRequested(false);
+  }, []);
+
+  const handleOpenSecurityAuditFromOverview = useCallback(() => {
+    setTab("catalogue");
+    setOpenSecurityRequested(true);
+  }, []);
+
   const commandItems = useMemo<PaletteCommandItem[]>(() => {
     const views: PaletteCommandItem[] = [
       {
@@ -405,8 +435,10 @@ export function App() {
         id: "action:sync-all",
         category: "action",
         title: "Sync All Harnesses",
-        subtitle: "Apply workspace asset links across Claude, Codex, Cursor, Gemini",
-        keywords: "sync apply harnesses",
+        subtitle:
+          "Apply workspace asset links across all 8 harnesses (Claude, Codex, Cursor, Gemini, OpenCode, Windsurf, Cline, Copilot)",
+        keywords:
+          "sync apply harnesses claude codex cursor gemini opencode windsurf cline copilot",
         onSelect: () => {
           void (async () => {
             try {
@@ -440,6 +472,53 @@ export function App() {
               reportError(err);
             }
           })();
+        },
+      },
+      {
+        id: "action:security-audit",
+        category: "action",
+        title: "Security Audit",
+        subtitle: "Run static security scan & inspect Trust Score in Catalogue",
+        keywords: "security audit trust firewall scan findings",
+        onSelect: () => {
+          setTab("catalogue");
+          setOpenSecurityRequested(true);
+        },
+      },
+      {
+        id: "action:quarantined-import",
+        category: "action",
+        title: "Quarantined Import",
+        subtitle:
+          "Stage, audit, and install external skills, .perac-pack.json bundles, or Git repos",
+        keywords: "import quarantine pack github external skill",
+        onSelect: () => {
+          setTab("catalogue");
+          setOpenImportRequested(true);
+        },
+      },
+      {
+        id: "action:export-report",
+        category: "action",
+        title: "Export Health Report",
+        subtitle:
+          "Generate shareable SVG badge, Markdown summary, or JSON workspace report",
+        keywords: "report badge svg markdown export share",
+        onSelect: () => {
+          setTab("overview");
+          setOpenReportRequested(true);
+        },
+      },
+      {
+        id: "action:install-hooks",
+        category: "action",
+        title: "Install Guardrail Hooks",
+        subtitle:
+          "Preview or install deterministic runtime hooks for Claude Code & Gemini CLI",
+        keywords: "hooks guardrails telemetry claude gemini pre-tool",
+        onSelect: () => {
+          setTab("usage");
+          setFocusHooksRequested(true);
         },
       },
       {
@@ -523,10 +602,46 @@ export function App() {
               <h1>Set up your PerAc workspace</h1>
               <p className="section-subtitle">
                 No initialized PerAc workspace was found at the configured
-                location. Create a new workspace or open an existing directory.
+                location. Follow the 3-step setup to bootstrap your local-first
+                control plane.
               </p>
             </div>
           </div>
+
+          <ol className="onboarding-steps" aria-label="Guided workspace setup steps">
+            <li className="onboarding-step onboarding-step-active">
+              <span className="onboarding-step-num">1</span>
+              <div>
+                <strong>Initialize Starter Workspace</strong>
+                <div className="section-subtitle">
+                  Create a git-ready workspace with starter skills, agents,
+                  profiles, evals, and guardrail policy (or open an existing
+                  folder).
+                </div>
+              </div>
+            </li>
+            <li className="onboarding-step">
+              <span className="onboarding-step-num">2</span>
+              <div>
+                <strong>Audit &amp; Check Health</strong>
+                <div className="section-subtitle">
+                  Automatically compute your 6-pillar Health Score and static
+                  security Trust Score (<code className="mono">0–100</code>).
+                </div>
+              </div>
+            </li>
+            <li className="onboarding-step">
+              <span className="onboarding-step-num">3</span>
+              <div>
+                <strong>Sync Harnesses or Enable Lazy Mode</strong>
+                <div className="section-subtitle">
+                  Link across up to 8 harnesses in Full Mode or load{" "}
+                  <code className="mono">perac-router</code> on demand for ~90%
+                  standing token savings.
+                </div>
+              </div>
+            </li>
+          </ol>
 
           {error && (
             <div className="banner banner-error" role="alert">
@@ -576,7 +691,7 @@ export function App() {
                 onChange={(e) => setUseStarter(e.target.checked)}
               />
               <span>
-                Include starter skills, agent, profiles &amp; eval fixtures
+                Include starter skills, agents, profiles, evals &amp; guardrails
               </span>
             </label>
 
@@ -619,6 +734,8 @@ export function App() {
   const guideScore = overview?.guide.health_score;
   const guideTone =
     guideScore !== undefined ? healthScoreTone(guideScore) : "ok";
+  const trustGrade = overview?.audit.grade;
+  const trustTone = trustGrade ? trustGradeTone(trustGrade) : "ok";
 
   return (
     <div className="app-shell">
@@ -645,14 +762,27 @@ export function App() {
               {health ? health.summary : "Checking health…"}
             </span>
             {overview && (
-              <button
-                type="button"
-                className={`badge badge-${guideTone === "err" ? "err" : guideTone === "warn" ? "warn" : "ok"} badge-btn`}
-                title="Workspace Health Score — click to open Guidance & Evolution"
-                onClick={() => setTab("guidance")}
-              >
-                Score {overview.guide.health_score} ({overview.guide.grade})
-              </button>
+              <>
+                <button
+                  type="button"
+                  className={`badge badge-${guideTone === "err" ? "err" : guideTone === "warn" ? "warn" : "ok"} badge-btn`}
+                  title="Workspace Health Score — click to open Guidance & Evolution"
+                  onClick={() => setTab("guidance")}
+                >
+                  Score {overview.guide.health_score} ({overview.guide.grade})
+                </button>
+                <button
+                  type="button"
+                  className={`badge badge-${trustTone} badge-btn`}
+                  title="Security Trust Score — click to open Security Audit in Catalogue"
+                  onClick={() => {
+                    setTab("catalogue");
+                    setOpenSecurityRequested(true);
+                  }}
+                >
+                  Trust {overview.audit.trust_score} ({overview.audit.grade})
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -771,6 +901,9 @@ export function App() {
             overview={overview}
             loading={refreshing}
             budgetLimit={settings?.budgetLimit ?? null}
+            openReportRequested={openReportRequested}
+            onConsumeOpenReport={consumeOpenReport}
+            onOpenSecurityAudit={handleOpenSecurityAuditFromOverview}
             onRefresh={() => refreshWorkspaceData()}
             onNavigate={setTab}
             onError={reportError}
@@ -794,6 +927,11 @@ export function App() {
               key={`catalogue:${workspacePath}`}
               catalogue={catalogue}
               loading={refreshing}
+              initialAudit={overview?.audit ?? null}
+              openSecurityRequested={openSecurityRequested}
+              onConsumeOpenSecurity={consumeOpenSecurity}
+              openImportRequested={openImportRequested}
+              onConsumeOpenImport={consumeOpenImport}
               externalPluginSync={externalPluginSync}
               onClearExternalPluginSync={() => setExternalPluginSync(null)}
               onRefresh={() => refreshWorkspaceData()}
@@ -816,6 +954,8 @@ export function App() {
             <UsagePruneView
               key={`usage:${workspacePath}`}
               defaultStaleDays={settings?.staleDays ?? 90}
+              focusHooksRequested={focusHooksRequested}
+              onConsumeFocusHooks={consumeFocusHooks}
               onRefresh={() => refreshWorkspaceData()}
               onError={reportError}
             />

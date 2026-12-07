@@ -3,10 +3,21 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export const HEALTH_UPDATED_EVENT = "perac://health-updated";
 
-export type HarnessKind = "claude" | "codex" | "cursor" | "gemini";
+export type HarnessKind =
+  | "claude"
+  | "codex"
+  | "cursor"
+  | "gemini"
+  | "opencode"
+  | "windsurf"
+  | "cline"
+  | "copilot";
 export type AssetType = "skill" | "agent" | "mcp" | "plugin";
 export type AssetStatus = "active" | "trial" | "deprecated";
 export type Severity = "problem" | "warning" | "note";
+export type AuditSeverity = "critical" | "high" | "medium" | "low";
+export type SyncMode = "full" | "lazy";
+export type ReportFormat = "markdown" | "svg" | "json";
 export type EvalVerdict = "keep" | "narrow" | "remove";
 export type PruneVerdict = "keep" | "narrow" | "deprecate";
 export type HealthLevel = "ok" | "drift" | "error";
@@ -14,6 +25,7 @@ export type ProviderKind = "ollama" | "openai-compat";
 export type ActionPriority = "critical" | "high" | "medium" | "low";
 export type GuidedActionKind =
   | "fix-check"
+  | "fix-security"
   | "repair-harnesses"
   | "sync-harnesses"
   | "resolve-collision"
@@ -33,6 +45,10 @@ export const HARNESS_ORDER: readonly HarnessKind[] = [
   "codex",
   "cursor",
   "gemini",
+  "opencode",
+  "windsurf",
+  "cline",
+  "copilot",
 ];
 
 export interface HealthSnapshot {
@@ -74,6 +90,7 @@ export interface CheckReport {
 export interface HarnessHealth {
   target: HarnessKind;
   present: boolean;
+  sync_mode: SyncMode;
   linked: number;
   missing: number;
   dangling: number;
@@ -150,11 +167,125 @@ export interface GuidedAction {
 export interface GuideReport {
   health_score: number;
   grade: string;
+  trust_score: number;
+  audit_findings: number;
   pillars: PillarScore[];
   actions: GuidedAction[];
   routing_accuracy: number | null;
   active_assets: number;
   total_tokens: number;
+}
+
+export interface AuditFinding {
+  rule_id: string;
+  severity: AuditSeverity;
+  path: string;
+  line: number | null;
+  message: string;
+  excerpt: string | null;
+  remediation: string;
+  waived: boolean;
+}
+
+export interface AuditReport {
+  trust_score: number;
+  grade: string;
+  files_scanned: number;
+  findings: AuditFinding[];
+  waived_count: number;
+}
+
+export interface ImportedAssetPreview {
+  asset_type: AssetType;
+  name: string;
+  target_path: string;
+  normalized_notes: string[];
+  token_delta: number;
+}
+
+export interface ImportReport {
+  source: string;
+  applied: boolean;
+  blocked_by_security: boolean;
+  assets: ImportedAssetPreview[];
+  audit: AuditReport;
+  new_collisions: Collision[];
+  route_accuracy_before: number | null;
+  route_accuracy_after: number | null;
+  warnings: string[];
+}
+
+export interface PackFile {
+  rel_path: string;
+  sha256: string;
+  content_utf8: string;
+}
+
+export interface PackAsset {
+  asset_type: AssetType;
+  name: string;
+  path: string;
+  sha256: string;
+  files: PackFile[];
+}
+
+export interface PeracPack {
+  version: number;
+  name: string;
+  created_at: string;
+  description: string;
+  trust_score: number;
+  assets: PackAsset[];
+  profiles: string[];
+  plugins: string[];
+}
+
+export interface StackDetection {
+  detected_stacks: string[];
+  recommended_profile: string | null;
+  recommended_plugins: string[];
+  recommended_skills: string[];
+}
+
+export interface ProjectSyncReport {
+  project_dir: string;
+  sync_mode: SyncMode;
+  full_tokens: number;
+  carried_tokens: number;
+  budget_ok: boolean;
+  sync: SyncReport;
+}
+
+export interface HookInstallStatus {
+  harness: HarnessKind;
+  supported: boolean;
+  installed: boolean;
+  action: string;
+  applied: boolean;
+  backup: string | null;
+  note: string | null;
+}
+
+export interface TelemetryEvent {
+  ts: string;
+  harness: string;
+  event: string;
+  tool: string | null;
+  asset: string | null;
+  decision: string | null;
+  rule_id: string | null;
+}
+
+export interface HistorySnapshot {
+  ts: string;
+  health_score: number;
+  grade: string;
+  trust_score: number;
+  routing_accuracy: number | null;
+  active_assets: number;
+  total_tokens: number;
+  collisions: number;
+  blocked_guardrails: number;
 }
 
 export interface AssetRecommendation {
@@ -286,10 +417,13 @@ export interface OverviewDto {
   checks: CheckReport;
   doctor: DoctorReport;
   totalTokens: number;
+  lazyTokens: number;
   activeAssets: number;
   profileBudgets: ProfileBudget[];
   collisions: Collision[];
+  audit: AuditReport;
   guide: GuideReport;
+  history: HistorySnapshot[];
 }
 
 export interface CatalogueAssetDto {
@@ -410,6 +544,7 @@ export interface UsageScan {
   lines: number;
   rows: UsageRow[];
   unsupported_sources: string[];
+  guardrail_events: number;
 }
 
 export interface PruneCard {
@@ -514,11 +649,13 @@ export function syncHarnesses(options?: {
   target?: HarnessKind | null;
   profile?: string | null;
   apply?: boolean;
+  mode?: SyncMode | null;
 }): Promise<SyncReport> {
   return invoke<SyncReport>("sync_harnesses", {
     target: options?.target ?? null,
     profile: options?.profile ?? null,
     apply: options?.apply ?? false,
+    mode: options?.mode ?? null,
   });
 }
 
@@ -715,6 +852,108 @@ export function listProviderModels(params?: {
     provider: params?.provider ?? null,
     apiUrl: params?.apiUrl ?? null,
   });
+}
+
+export function runAudit(): Promise<AuditReport> {
+  return invoke<AuditReport>("run_audit");
+}
+
+export function previewImport(params: {
+  source: string;
+  nameOverride?: string | null;
+  subpath?: string | null;
+  gitRef?: string | null;
+}): Promise<ImportReport> {
+  return invoke<ImportReport>("preview_import", {
+    source: params.source,
+    nameOverride: params.nameOverride ?? null,
+    subpath: params.subpath ?? null,
+    gitRef: params.gitRef ?? null,
+  });
+}
+
+export function applyImport(params: {
+  source: string;
+  nameOverride?: string | null;
+  subpath?: string | null;
+  gitRef?: string | null;
+  allowRisky?: boolean;
+}): Promise<ImportReport> {
+  return invoke<ImportReport>("apply_import", {
+    source: params.source,
+    nameOverride: params.nameOverride ?? null,
+    subpath: params.subpath ?? null,
+    gitRef: params.gitRef ?? null,
+    allowRisky: params.allowRisky ?? false,
+  });
+}
+
+export function exportPack(params: {
+  outPath: string;
+  profile?: string | null;
+  plugin?: string | null;
+  name?: string | null;
+  allowRisky?: boolean;
+}): Promise<PeracPack> {
+  return invoke<PeracPack>("export_pack", {
+    outPath: params.outPath,
+    profile: params.profile ?? null,
+    plugin: params.plugin ?? null,
+    name: params.name ?? null,
+    allowRisky: params.allowRisky ?? false,
+  });
+}
+
+export function detectProject(projectDir: string): Promise<StackDetection> {
+  return invoke<StackDetection>("detect_project", { projectDir });
+}
+
+export function syncProject(params: {
+  projectDir: string;
+  apply?: boolean;
+  force?: boolean;
+}): Promise<ProjectSyncReport> {
+  return invoke<ProjectSyncReport>("sync_project", {
+    projectDir: params.projectDir,
+    apply: params.apply ?? false,
+    force: params.force ?? false,
+  });
+}
+
+export function getHooksStatus(
+  targets?: HarnessKind[] | null,
+): Promise<HookInstallStatus[]> {
+  return invoke<HookInstallStatus[]>("get_hooks_status", {
+    targets: targets ?? null,
+  });
+}
+
+export function installHooks(options?: {
+  targets?: HarnessKind[] | null;
+  apply?: boolean;
+}): Promise<HookInstallStatus[]> {
+  return invoke<HookInstallStatus[]>("install_hooks", {
+    targets: options?.targets ?? null,
+    apply: options?.apply ?? false,
+  });
+}
+
+export function listHistory(limit?: number | null): Promise<HistorySnapshot[]> {
+  return invoke<HistorySnapshot[]>("list_history", {
+    limit: limit ?? null,
+  });
+}
+
+export function listTelemetryEvents(
+  limit?: number | null,
+): Promise<TelemetryEvent[]> {
+  return invoke<TelemetryEvent[]>("list_telemetry_events", {
+    limit: limit ?? null,
+  });
+}
+
+export function generateReport(format: ReportFormat): Promise<string> {
+  return invoke<string>("generate_report", { format });
 }
 
 export function onHealthUpdated(

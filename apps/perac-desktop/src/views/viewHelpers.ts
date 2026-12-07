@@ -1,5 +1,7 @@
 import {
   formatErrorMessage,
+  type AuditFinding,
+  type AuditSeverity,
   type ConfusionPair,
   type ProposalMetrics,
   type ProviderKind,
@@ -392,4 +394,135 @@ export function createSingleFlightRunner<TArg = void>(
       return run;
     },
   };
+}
+
+const AUDIT_SEVERITY_RANK: Record<AuditSeverity, number> = {
+  critical: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+};
+
+/**
+ * Builds an inline SVG path string (`M... L...`) for a numeric trend series.
+ * Returns `""` when fewer than 2 finite points exist or dimensions are non-positive.
+ */
+export function buildSparklinePath(
+  values: readonly number[],
+  width: number,
+  height: number,
+): string {
+  if (
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0 ||
+    values.length < 2 ||
+    values.some((v) => !Number.isFinite(v))
+  ) {
+    return "";
+  }
+
+  const padX = Math.min(2, width * 0.05);
+  const padY = Math.min(2, height * 0.1);
+  const innerW = Math.max(0, width - padX * 2);
+  const innerH = Math.max(0, height - padY * 2);
+
+  let min = values[0];
+  let max = values[0];
+  for (let i = 1; i < values.length; i += 1) {
+    if (values[i] < min) min = values[i];
+    if (values[i] > max) max = values[i];
+  }
+  const span = max - min;
+  const round2 = (n: number) => Number(n.toFixed(2));
+
+  return values
+    .map((val, idx) => {
+      const x =
+        values.length === 1
+          ? width / 2
+          : padX + (idx / (values.length - 1)) * innerW;
+      const y =
+        span === 0
+          ? height / 2
+          : padY + (1 - (val - min) / span) * innerH;
+      return `${idx === 0 ? "M" : "L"}${round2(x)},${round2(y)}`;
+    })
+    .join(" ");
+}
+
+/**
+ * Sorts security audit findings from highest severity (`critical`) to lowest (`low`),
+ * ordering non-waived findings ahead of waived ones without mutating the input array.
+ */
+export function sortAuditFindingsBySeverity(
+  findings: readonly AuditFinding[],
+): AuditFinding[] {
+  return [...findings].sort((a, b) => {
+    const sevDiff =
+      AUDIT_SEVERITY_RANK[a.severity] - AUDIT_SEVERITY_RANK[b.severity];
+    if (sevDiff !== 0) return sevDiff;
+
+    const waivedDiff = Number(a.waived) - Number(b.waived);
+    if (waivedDiff !== 0) return waivedDiff;
+
+    const pathCmp = a.path.localeCompare(b.path);
+    if (pathCmp !== 0) return pathCmp;
+
+    return a.rule_id.localeCompare(b.rule_id);
+  });
+}
+
+export interface TokenSavingsSummary {
+  savedTokens: number;
+  savingsPct: number;
+  label: string;
+}
+
+/**
+ * Formats standing context token savings when switching between Full and Lazy sync mode.
+ */
+export function formatTokenSavings(
+  totalTokens: number,
+  lazyTokens: number,
+): TokenSavingsSummary {
+  const total = Math.max(
+    0,
+    Math.round(Number.isFinite(totalTokens) ? totalTokens : 0),
+  );
+  const lazy = Math.max(
+    0,
+    Math.round(Number.isFinite(lazyTokens) ? lazyTokens : 0),
+  );
+  const savedTokens = Math.max(0, total - lazy);
+  const savingsPct =
+    total > 0 && savedTokens > 0
+      ? Math.round((savedTokens / total) * 100)
+      : 0;
+  const label =
+    savedTokens > 0
+      ? `${total} → ${lazy} tok (-${savingsPct}%)`
+      : `${total} → ${lazy} tok (0%)`;
+  return { savedTokens, savingsPct, label };
+}
+
+/**
+ * Maps a security Trust grade (`A`–`F`) or numeric score (`0`–`100`) into UI tone tokens.
+ */
+export function trustGradeTone(
+  gradeOrScore: string | number,
+): HealthScoreTone {
+  if (typeof gradeOrScore === "string") {
+    const grade = gradeOrScore.trim().toUpperCase();
+    if (grade === "A" || grade === "B") return "ok";
+    if (grade === "C") return "warn";
+    return "err";
+  }
+  if (!Number.isFinite(gradeOrScore)) {
+    return "err";
+  }
+  if (gradeOrScore >= 80) return "ok";
+  if (gradeOrScore >= 70) return "warn";
+  return "err";
 }

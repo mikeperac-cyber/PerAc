@@ -14,35 +14,46 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 import {
+  HARNESS_ORDER,
   HEALTH_UPDATED_EVENT,
   applyEvolution,
+  applyImport,
   applyPrune,
   createAsset,
   deriveHealthSnapshot,
+  detectProject,
+  exportPack,
   filterCatalogueAssets,
+  generateReport,
   getGuide,
+  getHooksStatus,
   getOverview,
   getSettings,
   getUsageAndPrune,
   getWorkspaceStatus,
   importSkill,
   initWorkspace,
+  installHooks,
   isUninitialized,
   listCatalogue,
   listEvalSuite,
   listEvolutionHistory,
+  listHistory,
   listOllamaModels,
   listProviderModels,
+  listTelemetryEvents,
   minePromptGaps,
   onHealthUpdated,
   openInEditor,
   overrideEvalVerdict,
   previewAssetBudget,
+  previewImport,
   profileIncludesAsset,
   proposeEvolution,
   recommendForTask,
   repairHarnesses,
   rollbackEvolution,
+  runAudit,
   runEval,
   runRoute,
   saveSettings,
@@ -52,6 +63,7 @@ import {
   summarizeSyncActions,
   syncHarnesses,
   syncPlugin,
+  syncProject,
   type CatalogueAssetDto,
   type CatalogueProfileDto,
   type EvolutionProposal,
@@ -59,6 +71,21 @@ import {
   type SyncReport,
   type WorkspaceStatus,
 } from "./api";
+
+describe("HARNESS_ORDER", () => {
+  it("lists all 8 v4 harnesses in canonical order", () => {
+    expect(HARNESS_ORDER).toEqual([
+      "claude",
+      "codex",
+      "cursor",
+      "gemini",
+      "opencode",
+      "windsurf",
+      "cline",
+      "copilot",
+    ]);
+  });
+});
 
 describe("isUninitialized", () => {
   it("returns true for uninitialized status with suggestedPath", () => {
@@ -321,13 +348,20 @@ describe("Tauri IPC invoke contracts", () => {
       target: null,
       profile: null,
       apply: false,
+      mode: null,
     });
 
-    await syncHarnesses({ target: "cursor", profile: "build", apply: true });
+    await syncHarnesses({
+      target: "cursor",
+      profile: "build",
+      apply: true,
+      mode: "lazy",
+    });
     expect(invokeMock).toHaveBeenLastCalledWith("sync_harnesses", {
       target: "cursor",
       profile: "build",
       apply: true,
+      mode: "lazy",
     });
 
     await repairHarnesses();
@@ -340,6 +374,155 @@ describe("Tauri IPC invoke contracts", () => {
     expect(invokeMock).toHaveBeenLastCalledWith("repair_harnesses", {
       target: "claude",
       apply: true,
+    });
+  });
+
+  it("sends exact camelCase keys for v4 audit, import, pack, project, hooks, history, telemetry, and report commands", async () => {
+    await runAudit();
+    expect(invokeMock).toHaveBeenLastCalledWith("run_audit");
+
+    await previewImport({ source: "github:acme/skills" });
+    expect(invokeMock).toHaveBeenLastCalledWith("preview_import", {
+      source: "github:acme/skills",
+      nameOverride: null,
+      subpath: null,
+      gitRef: null,
+    });
+
+    await previewImport({
+      source: "https://example.com/repo.git",
+      nameOverride: "custom-skill",
+      subpath: "skills/custom",
+      gitRef: "v1.2.0",
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith("preview_import", {
+      source: "https://example.com/repo.git",
+      nameOverride: "custom-skill",
+      subpath: "skills/custom",
+      gitRef: "v1.2.0",
+    });
+
+    await applyImport({ source: "D:/packs/team.perac-pack.json" });
+    expect(invokeMock).toHaveBeenLastCalledWith("apply_import", {
+      source: "D:/packs/team.perac-pack.json",
+      nameOverride: null,
+      subpath: null,
+      gitRef: null,
+      allowRisky: false,
+    });
+
+    await applyImport({
+      source: "github:acme/skills",
+      nameOverride: "safe-skill",
+      subpath: "skills/safe",
+      gitRef: "main",
+      allowRisky: true,
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith("apply_import", {
+      source: "github:acme/skills",
+      nameOverride: "safe-skill",
+      subpath: "skills/safe",
+      gitRef: "main",
+      allowRisky: true,
+    });
+
+    await exportPack({ outPath: "D:/exports/build.perac-pack.json" });
+    expect(invokeMock).toHaveBeenLastCalledWith("export_pack", {
+      outPath: "D:/exports/build.perac-pack.json",
+      profile: null,
+      plugin: null,
+      name: null,
+      allowRisky: false,
+    });
+
+    await exportPack({
+      outPath: "D:/exports/sec.perac-pack.json",
+      profile: "security",
+      plugin: null,
+      name: "sec-pack",
+      allowRisky: true,
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith("export_pack", {
+      outPath: "D:/exports/sec.perac-pack.json",
+      profile: "security",
+      plugin: null,
+      name: "sec-pack",
+      allowRisky: true,
+    });
+
+    await detectProject("D:/repos/my-app");
+    expect(invokeMock).toHaveBeenLastCalledWith("detect_project", {
+      projectDir: "D:/repos/my-app",
+    });
+
+    await syncProject({ projectDir: "D:/repos/my-app" });
+    expect(invokeMock).toHaveBeenLastCalledWith("sync_project", {
+      projectDir: "D:/repos/my-app",
+      apply: false,
+      force: false,
+    });
+
+    await syncProject({
+      projectDir: "D:/repos/my-app",
+      apply: true,
+      force: true,
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith("sync_project", {
+      projectDir: "D:/repos/my-app",
+      apply: true,
+      force: true,
+    });
+
+    await getHooksStatus();
+    expect(invokeMock).toHaveBeenLastCalledWith("get_hooks_status", {
+      targets: null,
+    });
+
+    await getHooksStatus(["claude", "gemini"]);
+    expect(invokeMock).toHaveBeenLastCalledWith("get_hooks_status", {
+      targets: ["claude", "gemini"],
+    });
+
+    await installHooks();
+    expect(invokeMock).toHaveBeenLastCalledWith("install_hooks", {
+      targets: null,
+      apply: false,
+    });
+
+    await installHooks({ targets: ["claude"], apply: true });
+    expect(invokeMock).toHaveBeenLastCalledWith("install_hooks", {
+      targets: ["claude"],
+      apply: true,
+    });
+
+    await listHistory();
+    expect(invokeMock).toHaveBeenLastCalledWith("list_history", {
+      limit: null,
+    });
+
+    await listHistory(15);
+    expect(invokeMock).toHaveBeenLastCalledWith("list_history", {
+      limit: 15,
+    });
+
+    await listTelemetryEvents();
+    expect(invokeMock).toHaveBeenLastCalledWith("list_telemetry_events", {
+      limit: null,
+    });
+
+    await listTelemetryEvents(25);
+    expect(invokeMock).toHaveBeenLastCalledWith("list_telemetry_events", {
+      limit: 25,
+    });
+
+    await generateReport("svg");
+    expect(invokeMock).toHaveBeenLastCalledWith("generate_report", {
+      format: "svg",
+    });
+
+    await generateReport("markdown");
+    expect(invokeMock).toHaveBeenLastCalledWith("generate_report", {
+      format: "markdown",
     });
   });
 
@@ -645,6 +828,7 @@ describe("profileIncludesAsset and deriveHealthSnapshot", () => {
           {
             target: "claude",
             present: true,
+            sync_mode: "full",
             linked: 4,
             missing: 0,
             dangling: 0,
@@ -661,18 +845,29 @@ describe("profileIncludesAsset and deriveHealthSnapshot", () => {
         errors: [],
       },
       totalTokens: 500,
+      lazyTokens: 60,
       activeAssets: 4,
       profileBudgets: [],
       collisions: [],
+      audit: {
+        trust_score: 100,
+        grade: "A",
+        files_scanned: 12,
+        findings: [],
+        waived_count: 0,
+      },
       guide: {
         health_score: 95,
         grade: "A",
+        trust_score: 100,
+        audit_findings: 0,
         pillars: [],
         actions: [],
         routing_accuracy: 1,
         active_assets: 4,
         total_tokens: 500,
       },
+      history: [],
     };
 
     expect(deriveHealthSnapshot(baseOverview, 800)).toEqual({

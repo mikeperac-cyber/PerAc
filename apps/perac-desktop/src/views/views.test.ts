@@ -1,18 +1,27 @@
 import { describe, expect, it } from "vitest";
-import type { ConfusionPair, ProposalMetrics, PruneCard } from "../api";
+import type {
+  AuditFinding,
+  ConfusionPair,
+  ProposalMetrics,
+  PruneCard,
+} from "../api";
 import {
+  buildSparklinePath,
   countActionableDeprecations,
   createSingleFlightRunner,
   filterCommandItems,
   formatOllamaError,
   formatProposalDelta,
   formatProviderError,
+  formatTokenSavings,
   groupPruneCards,
   healthScoreTone,
   isPruneScanStale,
   nextNewAssetDescription,
   parseStaleDaysDraft,
+  sortAuditFindingsBySeverity,
   sortConfusionPairs,
+  trustGradeTone,
   type CommandItem,
 } from "./viewHelpers";
 
@@ -460,8 +469,151 @@ describe("nextNewAssetDescription", () => {
     expect(
       nextNewAssetDescription("Use when auditing SQL migrations.", "plugin"),
     ).toBe("Use when auditing SQL migrations.");
-    expect(nextNewAssetDescription("Custom plugin desc", "skill")).toBe(
-      "Custom plugin desc",
+    expect(
+      nextNewAssetDescription("Custom plugin desc", "skill"),
+    ).toBe("Custom plugin desc");
+  });
+});
+
+describe("buildSparklinePath", () => {
+  it("returns empty string for fewer than 2 finite values or invalid dimensions", () => {
+    expect(buildSparklinePath([], 120, 32)).toBe("");
+    expect(buildSparklinePath([95], 120, 32)).toBe("");
+    expect(buildSparklinePath([90, Number.NaN], 120, 32)).toBe("");
+    expect(buildSparklinePath([80, 90], 0, 32)).toBe("");
+    expect(buildSparklinePath([80, 90], 120, 0)).toBe("");
+  });
+
+  it("generates an SVG path spanning left-to-right with higher values closer to the top edge", () => {
+    const path = buildSparklinePath([40, 70, 100], 120, 32);
+    expect(path.startsWith("M")).toBe(true);
+    expect(path).toContain(" L");
+
+    const coords = [...path.matchAll(/[ML](-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/g)].map(
+      (m) => ({ x: Number(m[1]), y: Number(m[2]) }),
     );
+    expect(coords).toHaveLength(3);
+    expect(coords[0].x).toBeLessThan(coords[1].x);
+    expect(coords[1].x).toBeLessThan(coords[2].x);
+    expect(coords[0].y).toBeGreaterThan(coords[1].y);
+    expect(coords[1].y).toBeGreaterThan(coords[2].y);
+  });
+
+  it("handles constant series flatly without NaN", () => {
+    const flat = buildSparklinePath([90, 90, 90], 100, 30);
+    expect(flat).not.toContain("NaN");
+    const ys = [...flat.matchAll(/[ML]\d+(?:\.\d+)?,(\d+(?:\.\d+)?)/g)].map(
+      (m) => Number(m[1]),
+    );
+    expect(ys).toEqual([15, 15, 15]);
+  });
+});
+
+describe("sortAuditFindingsBySeverity", () => {
+  it("ranks findings critical -> high -> medium -> low and non-waived before waived without mutating input", () => {
+    const input: AuditFinding[] = [
+      {
+        rule_id: "SEC-PERM-001",
+        severity: "low",
+        path: "agents/z.md",
+        line: 3,
+        message: "Wildcard tool hint",
+        excerpt: null,
+        remediation: "Scope tools",
+        waived: false,
+      },
+      {
+        rule_id: "SEC-CMD-001",
+        severity: "critical",
+        path: "skills/b/SKILL.md",
+        line: 10,
+        message: "Piped curl",
+        excerpt: null,
+        remediation: "Remove pipe",
+        waived: true,
+      },
+      {
+        rule_id: "SEC-MCP-001",
+        severity: "high",
+        path: "mcp/a/mcp.json",
+        line: 2,
+        message: "Unpinned npx",
+        excerpt: null,
+        remediation: "Pin version",
+        waived: false,
+      },
+      {
+        rule_id: "SEC-INJ-001",
+        severity: "critical",
+        path: "skills/a/SKILL.md",
+        line: 4,
+        message: "Override prompt",
+        excerpt: null,
+        remediation: "Remove override",
+        waived: false,
+      },
+      {
+        rule_id: "SEC-MCP-002",
+        severity: "medium",
+        path: "mcp/b/mcp.json",
+        line: 5,
+        message: "Shell wrapper",
+        excerpt: null,
+        remediation: "Direct binary",
+        waived: false,
+      },
+    ];
+    const snapshot = input.map((f) => ({ ...f }));
+    const sorted = sortAuditFindingsBySeverity(input);
+
+    expect(sorted.map((f) => `${f.severity}:${f.waived ? "waived" : "active"}:${f.rule_id}`)).toEqual([
+      "critical:active:SEC-INJ-001",
+      "critical:waived:SEC-CMD-001",
+      "high:active:SEC-MCP-001",
+      "medium:active:SEC-MCP-002",
+      "low:active:SEC-PERM-001",
+    ]);
+    expect(sorted).not.toBe(input);
+    expect(input).toEqual(snapshot);
+  });
+});
+
+describe("formatTokenSavings", () => {
+  it("computes saved tokens, percentage, and compact display label", () => {
+    expect(formatTokenSavings(577, 60)).toEqual({
+      savedTokens: 517,
+      savingsPct: 90,
+      label: "577 → 60 tok (-90%)",
+    });
+  });
+
+  it("clamps zero or negative savings cleanly", () => {
+    expect(formatTokenSavings(0, 0)).toEqual({
+      savedTokens: 0,
+      savingsPct: 0,
+      label: "0 → 0 tok (0%)",
+    });
+    expect(formatTokenSavings(40, 60)).toEqual({
+      savedTokens: 0,
+      savingsPct: 0,
+      label: "40 → 60 tok (0%)",
+    });
+  });
+});
+
+describe("trustGradeTone", () => {
+  it("maps trust grades and numeric scores into ok, warn, and err tones", () => {
+    expect(trustGradeTone("A")).toBe("ok");
+    expect(trustGradeTone("B")).toBe("ok");
+    expect(trustGradeTone("C")).toBe("warn");
+    expect(trustGradeTone("D")).toBe("err");
+    expect(trustGradeTone("F")).toBe("err");
+
+    expect(trustGradeTone(95)).toBe("ok");
+    expect(trustGradeTone(80)).toBe("ok");
+    expect(trustGradeTone(75)).toBe("warn");
+    expect(trustGradeTone(65)).toBe("err");
+    expect(trustGradeTone(40)).toBe("err");
+    expect(trustGradeTone(Number.NaN)).toBe("err");
   });
 });

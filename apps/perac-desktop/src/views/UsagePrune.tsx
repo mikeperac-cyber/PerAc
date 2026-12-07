@@ -1,11 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   applyPrune,
+  getHooksStatus,
   getUsageAndPrune,
+  installHooks,
+  listTelemetryEvents,
   summarizeSyncActions,
   syncHarnesses,
   type AssetStatus,
+  type HarnessKind,
+  type HookInstallStatus,
   type PruneVerdict,
+  type TelemetryEvent,
   type UsagePruneDto,
   type UsageRow,
 } from "../api";
@@ -20,6 +26,8 @@ import {
 
 interface UsagePruneProps {
   defaultStaleDays: number;
+  focusHooksRequested?: boolean;
+  onConsumeFocusHooks?: () => void;
   onRefresh: () => Promise<void>;
   onError: (err: unknown) => void;
 }
@@ -45,8 +53,25 @@ const DAYS_OPTIONS: readonly { value: number; label: string }[] = [
   { value: 0, label: "All time" },
 ];
 
+const HOOK_TARGETS: readonly HarnessKind[] = ["claude", "gemini"];
+
+function telemetryDecisionBadge(decision: string | null): string {
+  if (decision === "block" || decision === "deny") {
+    return "badge badge-err";
+  }
+  if (decision === "warn") {
+    return "badge badge-warn";
+  }
+  if (decision === "allow" || decision === "ok") {
+    return "badge badge-ok";
+  }
+  return "badge badge-info";
+}
+
 export function UsagePruneView({
   defaultStaleDays,
+  focusHooksRequested,
+  onConsumeFocusHooks,
   onRefresh,
   onError,
 }: UsagePruneProps) {
@@ -68,8 +93,40 @@ export function UsagePruneView({
   const [applyingPrune, setApplyingPrune] = useState(false);
   const [actionSummary, setActionSummary] = useState<string | null>(null);
 
+  const [hooksStatus, setHooksStatus] = useState<HookInstallStatus[]>([]);
+  const [selectedHookTargets, setSelectedHookTargets] = useState<HarnessKind[]>([
+    ...HOOK_TARGETS,
+  ]);
+  const [loadingHooks, setLoadingHooks] = useState(false);
+  const [hookPlanResults, setHookPlanResults] = useState<
+    HookInstallStatus[] | null
+  >(null);
+  const [hookPlanApplied, setHookPlanApplied] = useState(false);
+
+  const [telemetryEvents, setTelemetryEvents] = useState<TelemetryEvent[]>([]);
+  const [loadingTelemetry, setLoadingTelemetry] = useState(false);
+  const hooksSectionRef = useRef<HTMLElement | null>(null);
+
   const [sortKey, setSortKey] = useState<UsageSortKey>("hits");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
+
+  const loadRuntimeData = useCallback(async () => {
+    setLoadingHooks(true);
+    setLoadingTelemetry(true);
+    try {
+      const [status, events] = await Promise.all([
+        getHooksStatus(),
+        listTelemetryEvents(50),
+      ]);
+      setHooksStatus(status);
+      setTelemetryEvents(events);
+    } catch (err) {
+      onError(err);
+    } finally {
+      setLoadingHooks(false);
+      setLoadingTelemetry(false);
+    }
+  }, [onError]);
 
   const runScan = useCallback(
     async (targetDays: number, targetStaleDays: number) => {
@@ -98,6 +155,19 @@ export function UsagePruneView({
   useEffect(() => {
     void runScan(days, staleDaysRef.current);
   }, [runScan, days, defaultStaleDays]);
+
+  useEffect(() => {
+    void loadRuntimeData();
+  }, [loadRuntimeData]);
+
+  useEffect(() => {
+    if (!focusHooksRequested) {
+      return;
+    }
+    onConsumeFocusHooks?.();
+    void loadRuntimeData();
+    hooksSectionRef.current?.scrollIntoView?.({ behavior: "smooth" });
+  }, [focusHooksRequested, onConsumeFocusHooks, loadRuntimeData]);
 
   const sortedRows = useMemo(() => {
     const rows = [...(data?.scan.rows ?? [])];
@@ -210,6 +280,40 @@ export function UsagePruneView({
     }
   }
 
+  function toggleHookTarget(target: HarnessKind, checked: boolean) {
+    setSelectedHookTargets((prev) =>
+      checked
+        ? prev.includes(target)
+          ? prev
+          : [...prev, target]
+        : prev.filter((item) => item !== target),
+    );
+  }
+
+  async function handleInstallHooks(apply: boolean) {
+    if (loadingHooks || selectedHookTargets.length === 0) {
+      return;
+    }
+    setLoadingHooks(true);
+    try {
+      const res = await installHooks({
+        targets: selectedHookTargets,
+        apply,
+      });
+      setHookPlanResults(res);
+      setHookPlanApplied(apply);
+      if (apply) {
+        const fresh = await getHooksStatus();
+        setHooksStatus(fresh);
+        await onRefresh();
+      }
+    } catch (err) {
+      onError(err);
+    } finally {
+      setLoadingHooks(false);
+    }
+  }
+
   const busy = scanning || applyingPrune;
   const zeroFiles = !data || data.scan.files === 0;
   const deprecateDisabledReason = !data || !scannedParams
@@ -273,7 +377,10 @@ export function UsagePruneView({
               disabled={busy || parsedStaleDays === null}
               onClick={() => {
                 if (parsedStaleDays !== null) {
-                  void runScan(days, parsedStaleDays);
+                  void Promise.all([
+                    runScan(days, parsedStaleDays),
+                    loadRuntimeData(),
+                  ]);
                 }
               }}
             >
@@ -293,6 +400,15 @@ export function UsagePruneView({
               </span>
               <span className="badge badge-info">
                 {data.scan.rows.length} used asset(s)
+              </span>
+              <span
+                className={
+                  data.scan.guardrail_events > 0
+                    ? "badge badge-warn mono"
+                    : "badge badge-neutral mono"
+                }
+              >
+                {data.scan.guardrail_events} guardrail event(s)
               </span>
             </div>
           </div>
@@ -526,6 +642,214 @@ export function UsagePruneView({
           </div>
         )}
       </section>
-    </>
+
+      <section
+        ref={hooksSectionRef}
+        className="card"
+        aria-label="Runtime Guardrails and Hooks"
+      >
+          <div className="section-header">
+            <div>
+              <h2 className="section-title">Runtime Guardrails &amp; Hooks</h2>
+              <p className="section-subtitle">
+                Installs deterministic <code className="mono">perac hook</code>{" "}
+                pre-tool guardrails, prompt hints, and post-tool telemetry for
+                Claude Code and Gemini CLI (dry-run by default).
+              </p>
+            </div>
+            <div className="toolbar-group">
+              {HOOK_TARGETS.map((target) => (
+                <label key={target} className="checkbox-pill">
+                  <input
+                    type="checkbox"
+                    checked={selectedHookTargets.includes(target)}
+                    disabled={loadingHooks}
+                    onChange={(e) => toggleHookTarget(target, e.target.checked)}
+                  />
+                  <span>{target}</span>
+                </label>
+              ))}
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={loadingHooks || selectedHookTargets.length === 0}
+                onClick={() => void handleInstallHooks(false)}
+              >
+                Preview Hooks (Dry-Run)
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={loadingHooks || selectedHookTargets.length === 0}
+                onClick={() => void handleInstallHooks(true)}
+              >
+                {loadingHooks ? "Working…" : "Install Hooks (Apply)"}
+              </button>
+            </div>
+          </div>
+
+          {hooksStatus.length === 0 ? (
+            <div className="empty-state">
+              {loadingHooks
+                ? "Inspecting harness hook settings…"
+                : "No hook status entries available."}
+            </div>
+          ) : (
+            <div className="hooks-grid">
+              {hooksStatus.map((item) => (
+                <div key={item.harness} className="hook-status-card">
+                  <div className="harness-card-head">
+                    <span className="harness-name">{item.harness}</span>
+                    {!item.supported ? (
+                      <span className="badge badge-neutral">Unsupported</span>
+                    ) : item.installed ? (
+                      <span className="badge badge-ok">Installed</span>
+                    ) : (
+                      <span className="badge badge-warn">Not installed</span>
+                    )}
+                  </div>
+                  <div className="guided-action-reason mono">
+                    {item.action}
+                  </div>
+                  {item.note && (
+                    <div className="guided-action-reason">{item.note}</div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {hookPlanResults && (
+            <div className="plugin-sync-output">
+              <div className="section-header" style={{ marginBottom: 8 }}>
+                <strong>
+                  Hook Install{" "}
+                  {hookPlanApplied ? "Applied" : "Dry-Run Preview"}
+                </strong>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={() => setHookPlanResults(null)}
+                >
+                  Dismiss
+                </button>
+              </div>
+              <div className="table-scroll">
+                <table className="action-table">
+                  <thead>
+                    <tr>
+                      <th>Harness</th>
+                      <th>Supported</th>
+                      <th>Action</th>
+                      <th>State</th>
+                      <th>Backup</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {hookPlanResults.map((row) => (
+                      <tr key={`plan-${row.harness}`}>
+                        <td>{row.harness}</td>
+                        <td>{row.supported ? "yes" : "no"}</td>
+                        <td className="mono">{row.action}</td>
+                        <td>
+                          <span
+                            className={
+                              row.applied
+                                ? "badge badge-ok"
+                                : row.supported
+                                  ? "badge badge-info"
+                                  : "badge badge-neutral"
+                            }
+                          >
+                            {row.applied
+                              ? "applied"
+                              : row.supported
+                                ? "planned"
+                                : "skipped"}
+                          </span>
+                        </td>
+                        <td className="mono">{row.backup ?? "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </section>
+
+        <section
+          className="card"
+          aria-label="Live Guardrail and Telemetry Activity Feed"
+        >
+          <div className="section-header">
+            <div>
+              <h2 className="section-title">
+                Live Guardrail &amp; Telemetry Activity Feed
+              </h2>
+              <p className="section-subtitle">
+                Recent pre-tool guardrail blocks/warnings and post-tool asset
+                telemetry from <code className="mono">.perac-telemetry/events.jsonl</code>.
+              </p>
+            </div>
+            <div className="toolbar-group">
+              <span className="badge badge-neutral mono">
+                {telemetryEvents.length} recent event(s)
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={loadingTelemetry}
+                onClick={() => void loadRuntimeData()}
+              >
+                {loadingTelemetry ? "Refreshing…" : "Refresh Feed"}
+              </button>
+            </div>
+          </div>
+
+          {telemetryEvents.length === 0 ? (
+            <div className="empty-state">
+              No runtime telemetry or guardrail events recorded yet.
+            </div>
+          ) : (
+            <div className="table-scroll">
+              <table className="action-table">
+                <thead>
+                  <tr>
+                    <th>Timestamp</th>
+                    <th>Harness</th>
+                    <th>Event</th>
+                    <th>Decision</th>
+                    <th>Tool / Asset</th>
+                    <th>Rule</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {telemetryEvents.map((ev, idx) => (
+                    <tr key={`${ev.ts}-${ev.harness}-${ev.event}-${idx}`}>
+                      <td className="mono">{ev.ts}</td>
+                      <td>{ev.harness}</td>
+                      <td className="mono">{ev.event}</td>
+                      <td>
+                        {ev.decision ? (
+                          <span className={telemetryDecisionBadge(ev.decision)}>
+                            {ev.decision}
+                          </span>
+                        ) : (
+                          <span className="badge badge-neutral">recorded</span>
+                        )}
+                      </td>
+                      <td className="mono">
+                        {[ev.tool, ev.asset].filter(Boolean).join(" · ") || "—"}
+                      </td>
+                      <td className="mono">{ev.rule_id ?? "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  </>
   );
 }

@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   HARNESS_ORDER,
+  applyImport,
   createAsset,
   filterCatalogueAssets,
-  importSkill,
   openInEditor,
   previewAssetBudget,
+  previewImport,
+  runAudit,
   setAssetStatus,
   setProfileMembership,
   summarizeSyncActions,
@@ -14,20 +16,30 @@ import {
   type AssetBudgetPreviewDto,
   type AssetStatus,
   type AssetType,
+  type AuditReport,
+  type AuditSeverity,
   type CatalogueDto,
   type Collision,
   type HarnessKind,
+  type ImportReport,
   type ScaffoldResult,
   type SyncReport,
 } from "../api";
 import {
   nextNewAssetDescription,
+  sortAuditFindingsBySeverity,
+  trustGradeTone,
   type ScaffoldableAssetType,
 } from "./viewHelpers";
 
 interface CatalogueProps {
   catalogue: CatalogueDto | null;
   loading: boolean;
+  initialAudit?: AuditReport | null;
+  openSecurityRequested?: boolean;
+  onConsumeOpenSecurity?: () => void;
+  openImportRequested?: boolean;
+  onConsumeOpenImport?: () => void;
   externalPluginSync?: { plugin: string; report: SyncReport } | null;
   onClearExternalPluginSync?: () => void;
   onRefresh: () => Promise<void>;
@@ -40,11 +52,23 @@ const STATUS_BADGE: Record<AssetStatus, string> = {
   deprecated: "badge badge-neutral",
 };
 
+const AUDIT_SEVERITY_BADGE: Record<AuditSeverity, string> = {
+  critical: "badge badge-err",
+  high: "badge badge-warn",
+  medium: "badge badge-info",
+  low: "badge badge-neutral",
+};
+
 const KEBAB_NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
 
 export function CatalogueView({
   catalogue,
   loading,
+  initialAudit,
+  openSecurityRequested,
+  onConsumeOpenSecurity,
+  openImportRequested,
+  onConsumeOpenImport,
   externalPluginSync,
   onClearExternalPluginSync,
   onRefresh,
@@ -56,11 +80,28 @@ export function CatalogueView({
   const [pendingKeys, setPendingKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const [importing, setImporting] = useState(false);
   const [notice, setNotice] = useState<{
     message: string;
     openPath?: string;
   } | null>(null);
+
+  // Security Audit panel state
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [auditReport, setAuditReport] = useState<AuditReport | null>(
+    initialAudit ?? null,
+  );
+  const [auditing, setAuditing] = useState(false);
+
+  // Quarantined Import modal state
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importSource, setImportSource] = useState("");
+  const [importName, setImportName] = useState("");
+  const [importSubpath, setImportSubpath] = useState("");
+  const [importRef, setImportRef] = useState("");
+  const [importAllowRisky, setImportAllowRisky] = useState(false);
+  const [importPreview, setImportPreview] = useState<ImportReport | null>(null);
+  const [previewingImport, setPreviewingImport] = useState(false);
+  const [applyingImport, setApplyingImport] = useState(false);
 
   // Plugin sync state
   const [pluginTarget, setPluginTarget] = useState<HarnessKind | "">("");
@@ -84,6 +125,51 @@ export function CatalogueView({
     useState<AssetBudgetPreviewDto | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
 
+  const handleRunSecurityAudit = useCallback(async () => {
+    setAuditing(true);
+    try {
+      const report = await runAudit();
+      setAuditReport(report);
+    } catch (err) {
+      onError(err);
+    } finally {
+      setAuditing(false);
+    }
+  }, [onError]);
+
+  useEffect(() => {
+    if (initialAudit && !auditReport) {
+      setAuditReport(initialAudit);
+    }
+  }, [initialAudit, auditReport]);
+
+  useEffect(() => {
+    if (!openSecurityRequested) {
+      return;
+    }
+    onConsumeOpenSecurity?.();
+    setAuditOpen(true);
+    void handleRunSecurityAudit();
+  }, [openSecurityRequested, onConsumeOpenSecurity, handleRunSecurityAudit]);
+
+  const resetAndOpenImportModal = useCallback(() => {
+    setImportSource("");
+    setImportName("");
+    setImportSubpath("");
+    setImportRef("");
+    setImportAllowRisky(false);
+    setImportPreview(null);
+    setImportModalOpen(true);
+  }, []);
+
+  useEffect(() => {
+    if (!openImportRequested) {
+      return;
+    }
+    onConsumeOpenImport?.();
+    resetAndOpenImportModal();
+  }, [openImportRequested, onConsumeOpenImport, resetAndOpenImportModal]);
+
   const addPendingKey = (key: string) => {
     setPendingKeys((prev) => {
       const next = new Set(prev);
@@ -101,6 +187,19 @@ export function CatalogueView({
   };
 
   useEffect(() => {
+    if (!importModalOpen) {
+      return;
+    }
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !previewingImport && !applyingImport) {
+        setImportModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [importModalOpen, previewingImport, applyingImport]);
+
+  useEffect(() => {
     if (!newModalOpen) {
       return;
     }
@@ -112,6 +211,19 @@ export function CatalogueView({
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
   }, [newModalOpen, creatingAsset]);
+
+  useEffect(() => {
+    if (!importModalOpen) {
+      return;
+    }
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !previewingImport && !applyingImport) {
+        setImportModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [importModalOpen, previewingImport, applyingImport]);
 
   useEffect(() => {
     if (!newModalOpen) {
@@ -206,6 +318,22 @@ export function CatalogueView({
     [activePluginSync],
   );
 
+  const effectiveAudit = auditReport ?? initialAudit ?? null;
+  const sortedAuditFindings = useMemo(
+    () =>
+      effectiveAudit
+        ? sortAuditFindingsBySeverity(effectiveAudit.findings)
+        : [],
+    [effectiveAudit],
+  );
+  const sortedImportFindings = useMemo(
+    () =>
+      importPreview
+        ? sortAuditFindingsBySeverity(importPreview.audit.findings)
+        : [],
+    [importPreview],
+  );
+
   if (!catalogue) {
     return (
       <div className="card empty-state">
@@ -245,27 +373,95 @@ export function CatalogueView({
     }
   }
 
-  async function handleImportSkill() {
-    setImporting(true);
+  async function handleBrowseImportFolder() {
     try {
       const selected = await open({
         directory: true,
         multiple: false,
-        title: "Select Skill Folder (must contain SKILL.md)",
+        title: "Select Skill, Agent, MCP, or Plugin Folder",
       });
-      if (typeof selected !== "string" || !selected) {
-        return;
+      if (typeof selected === "string" && selected) {
+        setImportSource(selected);
+        setImportPreview(null);
+        setImportAllowRisky(false);
       }
-      const importedRel = await importSkill(selected);
-      setNotice({
-        message: `Imported ${importedRel} into workspace and INDEX.md.`,
-        openPath: importedRel,
+    } catch (err) {
+      onError(err);
+    }
+  }
+
+  async function handleBrowseImportPack() {
+    try {
+      const selected = await open({
+        directory: false,
+        multiple: false,
+        title: "Select .perac-pack.json Bundle or Asset File",
+        filters: [{ name: "PerAc Packs & Markdown", extensions: ["json", "md"] }],
       });
-      await onRefresh();
+      if (typeof selected === "string" && selected) {
+        setImportSource(selected);
+        setImportPreview(null);
+        setImportAllowRisky(false);
+      }
+    } catch (err) {
+      onError(err);
+    }
+  }
+
+  async function handlePreviewImport(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmedSource = importSource.trim();
+    if (!trimmedSource || previewingImport || applyingImport) {
+      return;
+    }
+    setPreviewingImport(true);
+    setImportAllowRisky(false);
+    try {
+      const report = await previewImport({
+        source: trimmedSource,
+        nameOverride: importName.trim() || null,
+        subpath: importSubpath.trim() || null,
+        gitRef: importRef.trim() || null,
+      });
+      setImportPreview(report);
     } catch (err) {
       onError(err);
     } finally {
-      setImporting(false);
+      setPreviewingImport(false);
+    }
+  }
+
+  async function handleApplyImport() {
+    const trimmedSource = importSource.trim();
+    if (!trimmedSource || !importPreview || applyingImport || previewingImport) {
+      return;
+    }
+    if (importPreview.blocked_by_security && !importAllowRisky) {
+      return;
+    }
+    setApplyingImport(true);
+    try {
+      const report = await applyImport({
+        source: trimmedSource,
+        nameOverride: importName.trim() || null,
+        subpath: importSubpath.trim() || null,
+        gitRef: importRef.trim() || null,
+        allowRisky: importAllowRisky,
+      });
+      setImportPreview(report);
+      if (report.applied) {
+        const firstPath = report.assets[0]?.target_path;
+        setImportModalOpen(false);
+        setNotice({
+          message: `Imported ${report.assets.length} asset(s) into workspace and INDEX.md (${report.assets.map((a) => a.target_path).join(", ")}).`,
+          openPath: firstPath,
+        });
+        await onRefresh();
+      }
+    } catch (err) {
+      onError(err);
+    } finally {
+      setApplyingImport(false);
     }
   }
 
@@ -411,10 +607,29 @@ export function CatalogueView({
             <button
               type="button"
               className="btn"
-              disabled={importing}
-              onClick={() => void handleImportSkill()}
+              onClick={() => {
+                const next = !auditOpen;
+                setAuditOpen(next);
+                if (next && !auditReport) {
+                  void handleRunSecurityAudit();
+                }
+              }}
             >
-              {importing ? "Importing…" : "Import Skill…"}
+              {auditOpen ? "Hide Security Audit" : "Security Audit"}
+              {effectiveAudit && (
+                <span
+                  className={`badge badge-${trustGradeTone(effectiveAudit.grade)}`}
+                >
+                  {effectiveAudit.trust_score}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={resetAndOpenImportModal}
+            >
+              Quarantined Import…
             </button>
             <button
               type="button"
@@ -460,6 +675,99 @@ export function CatalogueView({
           </div>
         )}
       </section>
+
+      {auditOpen && (
+        <section className="card" aria-label="Security Audit">
+          <div className="section-header">
+            <div>
+              <h2 className="section-title">Workspace Security Audit</h2>
+              <p className="section-subtitle">
+                Deterministic static scan for prompt injection, hidden Unicode,
+                destructive shell payloads, and unpinned MCP execution.
+              </p>
+            </div>
+            <div className="toolbar-group">
+              {effectiveAudit && (
+                <>
+                  <span
+                    className={`badge badge-${trustGradeTone(effectiveAudit.grade)}`}
+                  >
+                    Trust {effectiveAudit.trust_score}/100 (Grade{" "}
+                    {effectiveAudit.grade})
+                  </span>
+                  <span className="badge badge-neutral mono">
+                    {effectiveAudit.files_scanned} file(s) scanned
+                  </span>
+                  <span className="badge badge-neutral mono">
+                    {effectiveAudit.waived_count} waived
+                  </span>
+                </>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={auditing}
+                onClick={() => void handleRunSecurityAudit()}
+              >
+                {auditing ? "Scanning…" : "Re-scan Security"}
+              </button>
+            </div>
+          </div>
+
+          {!effectiveAudit ? (
+            <div className="empty-state">
+              {auditing
+                ? "Running static security audit…"
+                : "Click Re-scan Security to inspect workspace assets."}
+            </div>
+          ) : sortedAuditFindings.length === 0 ? (
+            <div className="empty-state">
+              No security findings detected across{" "}
+              {effectiveAudit.files_scanned} scanned file(s).
+            </div>
+          ) : (
+            <div className="finding-list">
+              {sortedAuditFindings.map((finding, idx) => (
+                <article
+                  key={`${finding.rule_id}-${finding.path}-${finding.line ?? 0}-${idx}`}
+                  className="security-finding-card"
+                >
+                  <div className="guided-action-top">
+                    <div className="toolbar-group">
+                      <span className={AUDIT_SEVERITY_BADGE[finding.severity]}>
+                        {finding.severity.toUpperCase()}
+                      </span>
+                      <span className="finding-rule">{finding.rule_id}</span>
+                      <span className="badge badge-neutral mono">
+                        {finding.line !== null
+                          ? `${finding.path}:${finding.line}`
+                          : finding.path}
+                      </span>
+                      {finding.waived && (
+                        <span className="badge badge-neutral">waived</span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void handleOpenInEditor(finding.path)}
+                    >
+                      Open File
+                    </button>
+                  </div>
+                  <div className="guided-action-title">{finding.message}</div>
+                  {finding.excerpt && (
+                    <pre className="diff-block diff-del">{finding.excerpt}</pre>
+                  )}
+                  <div className="guided-action-reason">
+                    <strong>Remediation:</strong> {finding.remediation}
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Plugin Bundles */}
       <section className="card" aria-label="Plugin Bundles">
@@ -836,6 +1144,348 @@ export function CatalogueView({
             );
           })}
         </section>
+      )}
+
+      {/* Quarantined Import Modal */}
+      {importModalOpen && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={(e) => {
+            if (
+              e.target === e.currentTarget &&
+              !previewingImport &&
+              !applyingImport
+            ) {
+              setImportModalOpen(false);
+            }
+          }}
+        >
+          <div
+            className="modal-card modal-card-wide"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="quarantined-import-title"
+          >
+            <div className="modal-header">
+              <div>
+                <h2 id="quarantined-import-title" className="section-title">
+                  Quarantined Asset &amp; Pack Import
+                </h2>
+                <p className="section-subtitle">
+                  Stages external skills, agents, MCP manifests,{" "}
+                  <code className="mono">.perac-pack.json</code> bundles, or
+                  Git repos in temporary quarantine and runs security, budget,
+                  and routing checks before install.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                disabled={previewingImport || applyingImport}
+                onClick={() => setImportModalOpen(false)}
+              >
+                Close
+              </button>
+            </div>
+
+            <form
+              className="modal-form"
+              onSubmit={(e) => void handlePreviewImport(e)}
+            >
+              <div className="field-stack">
+                <label className="control-label" htmlFor="import-source-input">
+                  Source (local path,{" "}
+                  <code className="mono">.perac-pack.json</code>, Git URL, or{" "}
+                  <code className="mono">github:owner/repo</code>)
+                </label>
+                <div className="toolbar-group">
+                  <input
+                    id="import-source-input"
+                    type="text"
+                    className="input input-grow mono"
+                    value={importSource}
+                    disabled={previewingImport || applyingImport}
+                    onChange={(e) => {
+                      setImportSource(e.target.value);
+                      setImportPreview(null);
+                      setImportAllowRisky(false);
+                    }}
+                    placeholder="github:owner/repo or C:/path/to/skill"
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={previewingImport || applyingImport}
+                    onClick={() => void handleBrowseImportFolder()}
+                  >
+                    Browse Folder…
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={previewingImport || applyingImport}
+                    onClick={() => void handleBrowseImportPack()}
+                  >
+                    Browse File…
+                  </button>
+                </div>
+              </div>
+
+              <div className="three-col-grid">
+                <div className="field-stack">
+                  <label className="control-label" htmlFor="import-name-input">
+                    Name Override (optional)
+                  </label>
+                  <input
+                    id="import-name-input"
+                    type="text"
+                    className="input mono"
+                    value={importName}
+                    disabled={previewingImport || applyingImport}
+                    onChange={(e) => {
+                      setImportName(e.target.value);
+                      setImportPreview(null);
+                      setImportAllowRisky(false);
+                    }}
+                    placeholder="kebab-case-name"
+                  />
+                </div>
+                <div className="field-stack">
+                  <label
+                    className="control-label"
+                    htmlFor="import-subpath-input"
+                  >
+                    Subpath (optional)
+                  </label>
+                  <input
+                    id="import-subpath-input"
+                    type="text"
+                    className="input mono"
+                    value={importSubpath}
+                    disabled={previewingImport || applyingImport}
+                    onChange={(e) => {
+                      setImportSubpath(e.target.value);
+                      setImportPreview(null);
+                      setImportAllowRisky(false);
+                    }}
+                    placeholder="skills/my-skill"
+                  />
+                </div>
+                <div className="field-stack">
+                  <label className="control-label" htmlFor="import-ref-input">
+                    Git Ref (optional)
+                  </label>
+                  <input
+                    id="import-ref-input"
+                    type="text"
+                    className="input mono"
+                    value={importRef}
+                    disabled={previewingImport || applyingImport}
+                    onChange={(e) => {
+                      setImportRef(e.target.value);
+                      setImportPreview(null);
+                      setImportAllowRisky(false);
+                    }}
+                    placeholder="main or v1.0.0"
+                  />
+                </div>
+              </div>
+
+              <div className="toolbar">
+                <span className="section-subtitle">
+                  Step 1 runs in read-only quarantine without modifying your
+                  workspace.
+                </span>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={
+                    !importSource.trim() || previewingImport || applyingImport
+                  }
+                >
+                  {previewingImport ? "Auditing…" : "Preview & Audit"}
+                </button>
+              </div>
+            </form>
+
+            {importPreview && (
+              <div className="preview-box import-preview-stack">
+                <div className="toolbar">
+                  <div className="toolbar-group">
+                    <strong>Quarantine Audit Results</strong>
+                    <span
+                      className={`badge badge-${trustGradeTone(importPreview.audit.grade)}`}
+                    >
+                      Trust {importPreview.audit.trust_score}/100 (Grade{" "}
+                      {importPreview.audit.grade})
+                    </span>
+                    <span className="badge badge-neutral">
+                      {importPreview.assets.length} asset(s)
+                    </span>
+                    <span
+                      className={
+                        importPreview.new_collisions.length > 0
+                          ? "badge badge-warn"
+                          : "badge badge-ok"
+                      }
+                    >
+                      {importPreview.new_collisions.length} new collision(s)
+                    </span>
+                    {importPreview.route_accuracy_before !== null &&
+                      importPreview.route_accuracy_after !== null && (
+                        <span className="badge badge-info mono">
+                          Route:{" "}
+                          {Math.round(
+                            importPreview.route_accuracy_before * 100,
+                          )}
+                          % &rarr;{" "}
+                          {Math.round(importPreview.route_accuracy_after * 100)}
+                          %
+                        </span>
+                      )}
+                  </div>
+                </div>
+
+                {importPreview.warnings.map((warn, idx) => (
+                  <div key={`imp-warn-${idx}`} className="banner banner-warn">
+                    <span className="banner-message">{warn}</span>
+                  </div>
+                ))}
+
+                {importPreview.blocked_by_security && (
+                  <div className="banner banner-error" role="alert">
+                    <span className="banner-message">
+                      Blocked by security gate: Critical security findings were
+                      detected in the staged import. Review findings below or
+                      explicitly check{" "}
+                      <code className="mono">--allow-risky</code> to override.
+                    </span>
+                  </div>
+                )}
+
+                {importPreview.assets.length > 0 && (
+                  <div className="finding-list">
+                    {importPreview.assets.map((asset) => (
+                      <div
+                        key={`${asset.asset_type}:${asset.target_path}`}
+                        className="security-finding-card"
+                      >
+                        <div className="toolbar-group">
+                          <span className="badge badge-info">
+                            {asset.asset_type}
+                          </span>
+                          <span className="asset-name">{asset.name}</span>
+                          <span className="badge badge-neutral mono">
+                            {asset.target_path}
+                          </span>
+                          <span className="badge badge-neutral mono">
+                            +{asset.token_delta} tok
+                          </span>
+                        </div>
+                        {asset.normalized_notes.length > 0 && (
+                          <div className="guided-action-reason">
+                            Normalization:{" "}
+                            {asset.normalized_notes.join(" · ")}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {importPreview.new_collisions.length > 0 && (
+                  <div className="finding-list">
+                    {importPreview.new_collisions.map((c) => (
+                      <div key={`${c.a}::${c.b}`} className="finding-row">
+                        <span className="badge badge-warn">
+                          {Math.round(c.similarity * 100)}%
+                        </span>
+                        <span className="finding-msg mono">
+                          Collision: {c.a} &harr; {c.b}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {sortedImportFindings.length > 0 && (
+                  <div className="finding-list">
+                    {sortedImportFindings.map((finding, idx) => (
+                      <div
+                        key={`imp-find-${finding.rule_id}-${idx}`}
+                        className="security-finding-card"
+                      >
+                        <div className="toolbar-group">
+                          <span
+                            className={AUDIT_SEVERITY_BADGE[finding.severity]}
+                          >
+                            {finding.severity.toUpperCase()}
+                          </span>
+                          <span className="finding-rule">{finding.rule_id}</span>
+                          <span className="badge badge-neutral mono">
+                            {finding.line !== null
+                              ? `${finding.path}:${finding.line}`
+                              : finding.path}
+                          </span>
+                        </div>
+                        <div className="guided-action-title">
+                          {finding.message}
+                        </div>
+                        <div className="guided-action-reason">
+                          {finding.remediation}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {importPreview.blocked_by_security && (
+                  <label
+                    className="checkbox-pill"
+                    style={{ width: "fit-content" }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={importAllowRisky}
+                      disabled={applyingImport}
+                      onChange={(e) => setImportAllowRisky(e.target.checked)}
+                    />
+                    <span>
+                      Allow risky install (<code className="mono">--allow-risky</code>)
+                    </span>
+                  </label>
+                )}
+
+                <div className="modal-footer">
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={previewingImport || applyingImport}
+                    onClick={() => setImportModalOpen(false)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={
+                      applyingImport ||
+                      previewingImport ||
+                      importPreview.assets.length === 0 ||
+                      (importPreview.blocked_by_security && !importAllowRisky)
+                    }
+                    onClick={() => void handleApplyImport()}
+                  >
+                    {applyingImport
+                      ? "Installing…"
+                      : `Install Asset(s) (${importPreview.assets.length})`}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {/* + New Asset Modal */}
