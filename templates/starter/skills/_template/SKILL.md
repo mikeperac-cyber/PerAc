@@ -28,4 +28,4 @@ Do not use this when <the nearby case this skill is wrong for>.
 ## Reference
 
 Long material belongs in `references/` and is read only when needed. Runnable helpers go
-in `scripts/` and are invoked by relative path, e.g. `node scripts/extract.mjs <file>`.
+in `scripts/` and are invoked by relative path from the skill folder.

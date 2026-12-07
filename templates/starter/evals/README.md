@@ -12,9 +12,9 @@ For each task in `evals/tasks/`:
 3. Compare against the task's pass criteria. Record both runs in
    `evals/results/<task>-<date>.md`.
 
-`evals run` drives steps 1 and 2 for a skill through `claude -p`: the prompt is the
-same, and the second call adds the skill text with `--append-system-prompt`. It writes
-both outputs to `evals/runs/<task>/<timestamp>/` (gitignored) and stops there.
+`perac eval run <task> --model <model>` drives steps 1 and 2 via Ollama: the prompt is
+the same, and the second call loads the asset text as the system prompt, then grades both
+outputs with an LLM-as-judge and writes `evals/results/<task>-<date>.md`.
 
 Two clean wins keep the asset. Two losses mean rewriting its `description` (usually the
 routing signal is wrong, not the content) or removing it. One win and one loss means the
@@ -23,16 +23,16 @@ description needs to be narrower.
 ## Recording
 
 ```bash
-node scripts/evals.mjs sheet <task>             # what to run, and the criteria
-node scripts/evals.mjs run <task> --prepare     # write both prompts, call no model
-node scripts/evals.mjs run <task> --model haiku # run them, keep the output
-node scripts/evals.mjs record <task>            # create evals/results/<task>-<today>.md
+perac eval list                                         # list tasks in evals/tasks/
+perac eval check                                        # validate tasks and results
+perac eval run <task> --model llama3.2                  # run baseline + with-asset + judge
+perac eval override <result> --verdict keep --note "…"  # record a human override
 ```
 
-`run` calls the model; `record` only creates the result file. Neither guesses an outcome:
-read the two outputs, fill in one line per criterion for each run, then commit the result. `check.mjs` states the gap
-once at the end of a run (`--quiet` leaves it out), and `scripts/usage.mjs --unused` says
-once whether any never-mentioned asset has a result.
+`perac eval run` calls Ollama for both runs and the judge, writing `evals/results/<task>-<date>.md`.
+Use `perac eval override` when a human reviewer overrides the judge verdict. `perac check` states
+missing eval coverage once at the end of a run (`--quiet` leaves notes out), and `perac usage --unused`
+says whether any never-mentioned asset has a result.
 
 ## Results format
 
@@ -65,9 +65,10 @@ besides "does the asset help" there is "does a prompt reach it": `evals/routes/*
 one case per line, `- <prompt> -> skills/<name>`, and
 
 ```bash
-node scripts/route.mjs                  # offline: counts shared words, calls no model
-node scripts/route.mjs --model haiku    # one call: the model routes every case
-node scripts/route.mjs --min 0.8        # exit 1 below that accuracy
+perac route --check             # validate evals/routes/*.md without running
+perac route                     # offline: counts shared words, calls no model
+perac route --model qwen2.5:7b  # one Ollama call: the model routes every case
+perac route --min 0.8           # exit 1 below that accuracy
 ```
 
 prints what was missed and which pairs pull against each other (`skills/simplify ->
@@ -78,21 +79,21 @@ copying the description, or the test only measures whether you can paste.
 ## Coverage
 
 An asset needs a task, a result, or an explicit waiver: `evals: none` in its frontmatter.
-`check.mjs` fails on an asset with none of the three — a waiver is a decision someone
+`perac check` fails on an asset with none of the three — a waiver is a decision someone
 wrote down, and silence is not. Add the waiver when you add the asset, then replace it
 with a task the first time the asset is worth testing.
 
 ## Rules
 
 - Keep `model:` and `harness:` the same in both runs. A win against another model, or
-the same model in another harness, says nothing about this one.
+  the same model in another harness, says nothing about this one.
 - One task tests one asset; do not chain unrelated checks into a single prompt.
 - Criteria are observable: "names the correct skill folder", not "understands the repo".
 - Keep tasks short and reusable; a task that depends on a specific file's current content
   goes stale.
-- `evals run` calls the model; grading is yours. A raw output is not a result until
-  someone reads it against the criteria.
-- Run only a skill: delegating to an agent is a different call, and `sheet` covers it.
+- `perac eval run` calls the model and grades with an LLM judge; use `perac eval override`
+  when human review disagrees with the judge verdict.
+- Run only a skill: delegating to an agent is a different call.
 - Results are local evidence; committing them is what makes the rule checkable.
 
 ## Files
@@ -100,7 +101,6 @@ the same model in another harness, says nothing about this one.
 ```
 evals/
 ├── tasks/<name>.md
-├── routes/<name>.md           # prompt -> expected asset, for `route`
-├── runs/<task>/<timestamp>/   # raw outputs from `run` (gitignored)
+├── routes/<name>.md           # prompt -> expected asset, for `perac route`
 └── results/<name>-<date>.md   # the graded verdict; commit it when the run is real
 ```

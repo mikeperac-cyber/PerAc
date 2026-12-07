@@ -1,7 +1,7 @@
 # Index
 
-Every asset in this repo, one row each. `scripts/new.mjs` appends rows; `scripts/check.mjs`
-fails if a skill, agent, MCP server or plugin is missing from this table.
+Every asset in this workspace, one row each. `perac check` fails if a skill, agent, MCP server
+or plugin is missing from this table or if its description diverges from frontmatter.
 
 | Type    | Name                | Path                       | What it's for                                                                                                                                                                                                            | Harnesses     | Status |
 | ------- | ------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------- | ------ |

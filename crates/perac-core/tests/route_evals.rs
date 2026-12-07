@@ -631,3 +631,60 @@ fn ollama_unreachable_or_malformed_judge_json_writes_no_partial_result() {
     ok_handle.join().unwrap();
     assert_eq!(out, r#"{"ok":true}"#);
 }
+
+#[test]
+fn eval_judge_accepts_null_summary_and_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    write_skill_fixture(
+        root,
+        "null-check",
+        "Use when testing null JSON fields in judge output.",
+        "# Null Check\n\nVerify null edge cases.\n",
+    );
+    fs::write(
+        root.join("INDEX.md"),
+        "| Type | Name | Path | What it's for | Harnesses | Status |\n\
+         | --- | --- | --- | --- | --- | --- |\n\
+         | skill | null-check | skills/null-check | Use when testing null JSON fields in judge output. | — | active |\n",
+    )
+    .unwrap();
+
+    fs::create_dir_all(root.join("evals/tasks")).unwrap();
+    fs::write(
+        root.join("evals/tasks/null-task.md"),
+        "---\nasset: skills/null-check\n---\n\n## Prompt\n\nCheck null handling.\n\n## Pass criteria\n\n- Flags null inputs.\n",
+    )
+    .unwrap();
+
+    let ws = Workspace::open(root.to_path_buf()).unwrap();
+    let provider = StubProvider::new(|req| {
+        if req.json_mode {
+            Ok(r#"{"criteria":[{"criterion":"Flags null inputs.","baseline":"fail","with_asset":"pass","note":null}],"verdict":"keep","summary":null}"#.to_string())
+        } else if req.system.is_some() {
+            Ok("Null input flagged.".to_string())
+        } else {
+            Ok("Looks fine.".to_string())
+        }
+    });
+
+    let run = evals::run_and_judge(
+        &ws,
+        "null-task",
+        &provider,
+        &EvalRunOptions {
+            model: "llama3.2".to_string(),
+            judge_model: None,
+            timeout_secs: 30,
+            date_override: Some("2026-12-07".to_string()),
+        },
+    )
+    .expect("judge JSON with null summary and note should parse cleanly");
+
+    assert_eq!(run.judge.verdict, EvalVerdict::Keep);
+    assert_eq!(run.judge.summary, "");
+    assert_eq!(run.judge.criteria.len(), 1);
+    assert_eq!(run.judge.criteria[0].note, "");
+    assert!(checks::run(&ws).ok);
+}

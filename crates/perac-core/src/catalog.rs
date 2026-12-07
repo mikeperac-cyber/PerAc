@@ -145,26 +145,54 @@ impl Catalog {
         if name.is_empty() || name.contains('/') || name.contains('\\') {
             return false;
         }
+        if asset_type == AssetType::Mcp {
+            return ["package.json", "Cargo.toml"].iter().any(|manifest| {
+                ws.confine(&format!("mcp/{name}/{manifest}"))
+                    .is_ok_and(|p| p.is_file())
+            });
+        }
         let Ok(path) = ws.confine(&Self::entry_of(asset_type, name)) else {
             return false;
         };
         path.is_file()
     }
 
-    /// Reads an asset's description from its frontmatter or JSON manifest.
+    /// Reads an asset's description from its frontmatter, JSON manifest, or Cargo manifest.
     pub fn describe(ws: &Workspace, asset_type: AssetType, name: &str) -> Option<String> {
         if name.is_empty() || name.contains('/') || name.contains('\\') {
             return None;
         }
-        let path = ws.confine(&Self::entry_of(asset_type, name)).ok()?;
-        let text = fs::read_to_string(path).ok()?;
         match asset_type {
             AssetType::Skill | AssetType::Agent => {
+                let path = ws.confine(&Self::entry_of(asset_type, name)).ok()?;
+                let text = fs::read_to_string(path).ok()?;
                 parse_frontmatter(&text)?.get("description").cloned()
             }
-            AssetType::Mcp | AssetType::Plugin => {
+            AssetType::Plugin => {
+                let path = ws.confine(&Self::entry_of(asset_type, name)).ok()?;
+                let text = fs::read_to_string(path).ok()?;
                 let json: serde_json::Value = serde_json::from_str(&text).ok()?;
                 json.get("description")
+                    .and_then(|val| val.as_str())
+                    .map(str::to_string)
+            }
+            AssetType::Mcp => {
+                if let Ok(pkg_path) = ws.confine(&format!("mcp/{name}/package.json"))
+                    && pkg_path.is_file()
+                    && let Ok(text) = fs::read_to_string(pkg_path)
+                    && let Ok(json) = serde_json::from_str::<serde_json::Value>(&text)
+                    && let Some(desc) = json.get("description").and_then(|val| val.as_str())
+                {
+                    return Some(desc.to_string());
+                }
+
+                let cargo_path = ws.confine(&format!("mcp/{name}/Cargo.toml")).ok()?;
+                let text = fs::read_to_string(cargo_path).ok()?;
+                let manifest: toml::Value = toml::from_str(&text).ok()?;
+                manifest
+                    .get("package")
+                    .and_then(|pkg| pkg.as_table())
+                    .and_then(|pkg| pkg.get("description"))
                     .and_then(|val| val.as_str())
                     .map(str::to_string)
             }

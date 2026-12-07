@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::str::FromStr;
@@ -78,6 +79,7 @@ pub struct IndexTable {
     has_trailing_newline: bool,
     had_table: bool,
     invalid_statuses: Vec<(String, String)>,
+    raw_invalid_statuses: BTreeMap<usize, String>,
 }
 
 impl IndexTable {
@@ -104,6 +106,7 @@ impl IndexTable {
                 has_trailing_newline,
                 had_table: false,
                 invalid_statuses: Vec::new(),
+                raw_invalid_statuses: BTreeMap::new(),
             };
         };
 
@@ -140,6 +143,7 @@ impl IndexTable {
 
         let mut rows = Vec::new();
         let mut invalid_statuses = Vec::new();
+        let mut raw_invalid_statuses = BTreeMap::new();
         for line in &lines[start..=end] {
             let cells = cells_of(line);
             if cells.len() < 3 {
@@ -157,6 +161,7 @@ impl IndexTable {
                 parsed
             } else {
                 invalid_statuses.push((path.clone(), raw_status.to_string()));
+                raw_invalid_statuses.insert(rows.len(), raw_status.to_string());
                 Status::Active
             };
 
@@ -179,6 +184,7 @@ impl IndexTable {
             has_trailing_newline,
             had_table: true,
             invalid_statuses,
+            raw_invalid_statuses,
         }
     }
 
@@ -201,7 +207,14 @@ impl IndexTable {
             })
             .collect();
 
-        let row_cells: Vec<[String; 6]> = self.rows.iter().map(row_to_cells).collect();
+        let row_cells: Vec<[String; 6]> = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(idx, row)| {
+                row_to_cells(row, self.raw_invalid_statuses.get(&idx).map(String::as_str))
+            })
+            .collect();
 
         let mut widths = [0usize; 6];
         for i in 0..6 {
@@ -313,14 +326,16 @@ impl IndexTable {
 
     /// Updates a row's status in memory; returns `true` if modified, `false` if missing or unchanged.
     pub fn set_status(&mut self, asset_path: &str, status: Status) -> Result<bool, PeracError> {
-        let Some(row) = self.rows.iter_mut().find(|row| row.path == asset_path) else {
+        let Some(idx) = self.rows.iter().position(|row| row.path == asset_path) else {
             return Ok(false);
         };
-        let was_invalid = self.invalid_statuses.iter().any(|(p, _)| p == asset_path);
-        if row.status == status && !was_invalid {
+        let was_invalid = self.raw_invalid_statuses.contains_key(&idx)
+            || self.invalid_statuses.iter().any(|(p, _)| p == asset_path);
+        if self.rows[idx].status == status && !was_invalid {
             return Ok(false);
         }
-        row.status = status;
+        self.rows[idx].status = status;
+        self.raw_invalid_statuses.remove(&idx);
         self.invalid_statuses.retain(|(p, _)| p != asset_path);
         Ok(true)
     }
@@ -393,14 +408,16 @@ fn escape_cell(value: &str) -> String {
         .replace('|', "\\|")
 }
 
-fn row_to_cells(row: &IndexRow) -> [String; 6] {
+fn row_to_cells(row: &IndexRow, raw_status_override: Option<&str>) -> [String; 6] {
     [
         escape_cell(&row.asset_type),
         escape_cell(&row.name),
         escape_cell(&row.path),
         escape_cell(&row.description),
         escape_cell(&row.harnesses),
-        row.status.as_str().to_string(),
+        raw_status_override
+            .map(escape_cell)
+            .unwrap_or_else(|| row.status.as_str().to_string()),
     ]
 }
 

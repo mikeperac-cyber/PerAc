@@ -13,9 +13,8 @@ model: inherit
 
 ## Add one
 
-```bash
-node scripts/new.mjs agent release-notes
-```
+Copy `agents/_template.md` to `agents/<name>.md`, fill in the frontmatter and sections below,
+add a row to `INDEX.md`, and run `perac check` (then `perac sync --apply` to link).
 
 ## What goes in the body
 

@@ -2,8 +2,8 @@
 
 One line per case: a prompt a person would plausibly type, and the asset that should be
 chosen for it. A harness picks from the catalogue descriptions alone, so these test the
-descriptions, not the skills. Run them with `node scripts/route.mjs` (offline) or
-`node scripts/route.mjs --model <name>`.
+descriptions, not the skills. Validate them with `perac route --check` and run them with
+`perac route` (offline) or `perac route --model <name>`.
 
 - Can you look over my branch before I merge it and tell me what is wrong with it -> skills/code-review
 - Go through this pull request and flag any security or correctness problems -> skills/code-review

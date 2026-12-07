@@ -448,7 +448,7 @@ struct RawJudgeVerdict {
     criteria: Vec<RawCriterionGrade>,
     verdict: String,
     #[serde(default)]
-    summary: String,
+    summary: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -457,7 +457,7 @@ struct RawCriterionGrade {
     baseline: String,
     with_asset: String,
     #[serde(default)]
-    note: String,
+    note: Option<String>,
 }
 
 fn parse_judge_verdict(raw: &str, judge_model: &str) -> Result<JudgeVerdict, PeracError> {
@@ -492,14 +492,14 @@ fn parse_judge_verdict(raw: &str, judge_model: &str) -> Result<JudgeVerdict, Per
             criterion,
             baseline,
             with_asset,
-            note: item.note.trim().to_string(),
+            note: item.note.unwrap_or_default().trim().to_string(),
         });
     }
 
     Ok(JudgeVerdict {
         criteria,
         verdict,
-        summary: parsed.summary.trim().to_string(),
+        summary: parsed.summary.unwrap_or_default().trim().to_string(),
     })
 }
 

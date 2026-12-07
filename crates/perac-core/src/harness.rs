@@ -284,7 +284,13 @@ impl HarnessAdapter for LinkHarnessAdapter {
 
         if !apply {
             let planned = match state {
-                LinkStatus::Linked { .. } => "skip (linked)",
+                LinkStatus::Linked { .. } => {
+                    if force && !points_to_exact_repo_path(&dest, &repo_path) {
+                        "would re-link"
+                    } else {
+                        "skip (linked)"
+                    }
+                }
                 LinkStatus::Missing => "would link",
                 LinkStatus::Dangling { .. } => "would re-link",
                 LinkStatus::Foreign { .. } => {

@@ -29,12 +29,12 @@ Work from the index down; do not read every file.
 
 ## Use it
 
-- A **skill**: follow its `## Steps`. Run its scripts from the skill's own folder, so
-  relative paths resolve (`node skills/<name>/scripts/<script>.mjs`).
+- A **skill**: follow its `## Steps`. Run any helper script from the skill's own folder, so
+  relative paths resolve.
 - An **agent**: delegate with the agent's name and a prompt containing the concrete inputs
   it needs — it does not see this conversation.
 - An **MCP server**: it must be registered with the harness first; check with
-  `node scripts/mcp-test.mjs` before assuming its tools are available.
+  `perac doctor` before assuming its tools are available.
 
 ## Rules
 

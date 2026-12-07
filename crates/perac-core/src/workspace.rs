@@ -4,6 +4,7 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 use crate::PeracError;
+use crate::link_state::normalize_link_target;
 
 /// Supported harness target identifiers across PerAc.
 pub const HARNESS_NAMES: &[&str] = &["claude", "codex", "cursor", "gemini"];
@@ -70,33 +71,26 @@ impl Workspace {
 
     /// Converts a path inside the workspace into a forward-slash normalized relative path.
     pub fn rel(&self, abs: &Path) -> String {
-        let stripped = abs
-            .strip_prefix(&self.root)
-            .ok()
-            .or_else(|| abs.strip_prefix(&self.canonical_root).ok());
+        let norm_abs = normalize_link_target(abs);
+        let norm_root = normalize_link_target(&self.root);
+        let norm_canon = normalize_link_target(&self.canonical_root);
 
-        if let Some(rel) = stripped {
-            return normalize_slashes(rel);
-        }
-
-        let clean_abs = strip_verbatim(abs);
-        let clean_root = strip_verbatim(&self.root);
-        let clean_canon = strip_verbatim(&self.canonical_root);
-
-        if let Ok(rel) = clean_abs
-            .strip_prefix(&clean_root)
-            .or_else(|_| clean_abs.strip_prefix(&clean_canon))
+        if let Some(rel) = strip_component_prefix(&norm_abs, &norm_root)
+            .or_else(|| strip_component_prefix(&norm_abs, &norm_canon))
         {
-            return normalize_slashes(rel);
+            return rel;
         }
 
-        if let Ok(canon_abs) = fs::canonicalize(abs)
-            && let Ok(rel) = canon_abs.strip_prefix(&self.canonical_root)
-        {
-            return normalize_slashes(rel);
+        if let Ok(canon_abs) = fs::canonicalize(abs) {
+            let norm_canon_abs = normalize_link_target(&canon_abs);
+            if let Some(rel) = strip_component_prefix(&norm_canon_abs, &norm_canon)
+                .or_else(|| strip_component_prefix(&norm_canon_abs, &norm_root))
+            {
+                return rel;
+            }
         }
 
-        normalize_slashes(&clean_abs)
+        normalize_slashes(&norm_abs)
     }
 
     /// Resolves a workspace-relative path and guarantees it cannot escape the workspace root.
@@ -240,6 +234,47 @@ fn strip_verbatim(path: &Path) -> PathBuf {
         PathBuf::from(rest)
     } else {
         path.to_path_buf()
+    }
+}
+
+fn strip_component_prefix(path: &Path, base: &Path) -> Option<String> {
+    let p_comps: Vec<Component<'_>> = path.components().collect();
+    let b_comps: Vec<Component<'_>> = base.components().collect();
+    if p_comps.len() < b_comps.len() {
+        return None;
+    }
+    for (p, b) in p_comps.iter().zip(b_comps.iter()) {
+        if !components_match(p, b) {
+            return None;
+        }
+    }
+    let rest: Vec<String> = p_comps[b_comps.len()..]
+        .iter()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    Some(rest.join("/"))
+}
+
+fn components_match(a: &Component<'_>, b: &Component<'_>) -> bool {
+    if cfg!(windows) {
+        match (a, b) {
+            (Component::Prefix(pa), Component::Prefix(pb)) => pa
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&pb.as_os_str().to_string_lossy()),
+            (Component::RootDir, Component::RootDir)
+            | (Component::CurDir, Component::CurDir)
+            | (Component::ParentDir, Component::ParentDir) => true,
+            (Component::Normal(sa), Component::Normal(sb)) => sa
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&sb.to_string_lossy()),
+            _ => false,
+        }
+    } else {
+        a == b
     }
 }
 

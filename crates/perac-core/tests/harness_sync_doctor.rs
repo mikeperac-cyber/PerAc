@@ -788,3 +788,136 @@ fn doctor_repairs_dangling_cursor_mdc_links_by_regenerating_files() {
     assert!(parse_frontmatter(&skill_text).is_some());
     assert!(skill_text.contains("alwaysApply: false"));
 }
+
+#[test]
+fn dry_run_sync_with_force_plans_relink_for_mismatched_intra_workspace_link() {
+    let ws_dir = setup_fixture_workspace();
+    let root = ws_dir.path();
+
+    fs::create_dir_all(root.join("skills/other-skill")).unwrap();
+    fs::write(
+        root.join("skills/other-skill/SKILL.md"),
+        "---\nname: other-skill\ndescription: Use when testing other skill.\nevals: none\n---\n\nOther.\n",
+    )
+    .unwrap();
+
+    let ws = Workspace::open(root.to_path_buf()).unwrap();
+    let harness_root = tempfile::tempdir().unwrap();
+    let bases = make_harness_bases(harness_root.path());
+    let claude_base = &bases[&HarnessKind::Claude];
+
+    // Point Claude's `skills/colon-skill` at a different intra-workspace skill (`skills/other-skill`).
+    let wrong_target = root.join("skills/other-skill");
+    let claude_dest = claude_base.join("skills/colon-skill");
+    create_test_dir_link(&wrong_target, &claude_dest);
+
+    let without_force = sync::plan_and_apply(
+        &ws,
+        &SyncOptions {
+            targets: vec![HarnessKind::Claude],
+            base_overrides: bases.clone(),
+            profile: None,
+            mcp_servers: vec![],
+            force: false,
+            apply: false,
+        },
+    )
+    .unwrap();
+    let colon_no_force = without_force
+        .actions
+        .iter()
+        .find(|a| a.asset == "skills/colon-skill")
+        .expect("colon-skill action");
+    assert_eq!(colon_no_force.action, "skip (linked)");
+    assert!(!colon_no_force.applied);
+
+    let with_force_dry = sync::plan_and_apply(
+        &ws,
+        &SyncOptions {
+            targets: vec![HarnessKind::Claude],
+            base_overrides: bases.clone(),
+            profile: None,
+            mcp_servers: vec![],
+            force: true,
+            apply: false,
+        },
+    )
+    .unwrap();
+    let colon_force_dry = with_force_dry
+        .actions
+        .iter()
+        .find(|a| a.asset == "skills/colon-skill")
+        .expect("colon-skill action");
+    assert_eq!(colon_force_dry.action, "would re-link");
+    assert!(!colon_force_dry.applied);
+
+    // Confirm dry-run did not modify the link target.
+    assert_eq!(
+        classify_link(&ws, &claude_dest, &root.join("skills/colon-skill")),
+        LinkStatus::Linked {
+            target: "skills/other-skill".to_string()
+        }
+    );
+
+    let with_force_apply = sync::plan_and_apply(
+        &ws,
+        &SyncOptions {
+            targets: vec![HarnessKind::Claude],
+            base_overrides: bases.clone(),
+            profile: None,
+            mcp_servers: vec![],
+            force: true,
+            apply: true,
+        },
+    )
+    .unwrap();
+    let colon_force_apply = with_force_apply
+        .actions
+        .iter()
+        .find(|a| a.asset == "skills/colon-skill")
+        .expect("colon-skill action");
+    assert_eq!(colon_force_apply.action, "re-linked");
+    assert!(colon_force_apply.applied);
+    assert_eq!(
+        classify_link(&ws, &claude_dest, &root.join("skills/colon-skill")),
+        LinkStatus::Linked {
+            target: "skills/colon-skill".to_string()
+        }
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn dangling_intra_workspace_link_with_case_mismatch_reports_relative_target() {
+    let ws_dir = setup_fixture_workspace();
+    let root = ws_dir.path();
+    let toggled_root: String = root
+        .to_string_lossy()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_lowercase() {
+                c.to_ascii_uppercase()
+            } else if c.is_ascii_uppercase() {
+                c.to_ascii_lowercase()
+            } else {
+                c
+            }
+        })
+        .collect();
+    let ws = Workspace::open(PathBuf::from(&toggled_root)).unwrap();
+
+    let harness_root = tempfile::tempdir().unwrap();
+    let missing_target = root.join("skills/case-gone");
+    fs::create_dir_all(&missing_target).unwrap();
+    let link_dest = harness_root.path().join("claude/.claude/skills/case-gone");
+    create_test_dir_link(&missing_target, &link_dest);
+    fs::remove_dir(&missing_target).unwrap();
+
+    let status = classify_link(&ws, &link_dest, &ws.root().join("skills/case-gone"));
+    assert_eq!(
+        status,
+        LinkStatus::Dangling {
+            target: "skills/case-gone".to_string()
+        }
+    );
+}

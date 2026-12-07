@@ -549,3 +549,148 @@ fn configure_git_hook_ignores_ancestor_repo_and_handles_dangling_links() {
     assert!(!internal_report.applied);
     assert!(internal_report.status.contains("symlink"));
 }
+
+#[test]
+fn catalog_and_profile_support_cargo_toml_mcp_servers() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    fs::create_dir_all(root.join("mcp/rust-server")).unwrap();
+    fs::write(
+        root.join("mcp/rust-server/Cargo.toml"),
+        "[package]\nname = \"rust-server\"\nversion = \"0.1.0\"\ndescription = \"Rust MCP server\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("profiles")).unwrap();
+    fs::write(
+        root.join("profiles/rust-only.json"),
+        r#"{"description":"Rust MCP","skills":[],"agents":[],"mcp":["rust-server"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("profiles/missing.json"),
+        r#"{"description":"Missing MCP","skills":[],"agents":[],"mcp":["ghost-server"]}"#,
+    )
+    .unwrap();
+
+    let ws = Workspace::open(root.to_path_buf()).unwrap();
+    assert!(Catalog::exists(&ws, AssetType::Mcp, "rust-server"));
+    assert_eq!(
+        Catalog::describe(&ws, AssetType::Mcp, "rust-server").as_deref(),
+        Some("Rust MCP server")
+    );
+    let assets = Catalog::assets(&ws);
+    assert_eq!(assets.len(), 1);
+    assert_eq!(assets[0].asset_type, AssetType::Mcp);
+    assert_eq!(assets[0].name, "rust-server");
+    assert_eq!(assets[0].path, "mcp/rust-server");
+    assert_eq!(assets[0].description, "Rust MCP server");
+
+    let valid_profile = Profile::load(&ws, "rust-only").unwrap();
+    assert!(valid_profile.unknown_entries(&ws).is_empty());
+
+    let missing_profile = Profile::load(&ws, "missing").unwrap();
+    let unknowns = missing_profile.unknown_entries(&ws);
+    assert_eq!(unknowns.len(), 1);
+    assert!(unknowns[0].contains("ghost-server"));
+}
+
+#[test]
+fn index_table_save_preserves_unrelated_invalid_status_cells() {
+    let md = "# Index\n\n| Type | Name | Path | What it's for | Harnesses | Status |\n\
+              | --- | --- | --- | --- | --- | --- |\n\
+              | skill | alpha | skills/alpha | Use when testing alpha. | claude | active |\n\
+              | skill | beta | skills/beta | Use when testing beta. | codex | depricated |\n";
+    let mut table = IndexTable::parse(md);
+    assert_eq!(
+        table.invalid_statuses(),
+        &[("skills/beta".to_string(), "depricated".to_string())]
+    );
+
+    assert!(
+        table
+            .set_status("skills/alpha", Status::Deprecated)
+            .expect("set_status on row A should succeed")
+    );
+    let rendered = table.render();
+    assert!(rendered.contains("deprecated"));
+    assert!(rendered.contains("depricated"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::open(dir.path().to_path_buf()).unwrap();
+    table.save(&ws).expect("save should succeed");
+
+    let saved = fs::read_to_string(ws.confine("INDEX.md").unwrap()).unwrap();
+    let beta_line = saved
+        .lines()
+        .find(|line| line.contains("skills/beta"))
+        .expect("row B should exist");
+    assert!(
+        beta_line.contains("depricated"),
+        "expected invalid status typo on row B to be preserved verbatim, got: {beta_line}"
+    );
+    let alpha_line = saved
+        .lines()
+        .find(|line| line.contains("skills/alpha"))
+        .expect("row A should exist");
+    assert!(alpha_line.contains("deprecated"));
+
+    let reloaded = IndexTable::load(&ws).unwrap();
+    assert_eq!(
+        reloaded.invalid_statuses(),
+        &[("skills/beta".to_string(), "depricated".to_string())]
+    );
+
+    assert!(table.set_status("skills/beta", Status::Active).unwrap());
+    assert!(table.invalid_statuses().is_empty());
+    assert!(!table.render().contains("depricated"));
+}
+
+#[test]
+fn workspace_rel_strips_nonexistent_and_windows_case_mismatched_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::open(dir.path().to_path_buf()).unwrap();
+
+    let dotted = ws.root().join("skills/a/../missing-skill/SKILL.md");
+    assert_eq!(ws.rel(&dotted), "skills/missing-skill/SKILL.md");
+
+    #[cfg(windows)]
+    {
+        let toggle_ascii = |s: &str| -> String {
+            s.chars()
+                .map(|c| {
+                    if c.is_ascii_lowercase() {
+                        c.to_ascii_uppercase()
+                    } else if c.is_ascii_uppercase() {
+                        c.to_ascii_lowercase()
+                    } else {
+                        c
+                    }
+                })
+                .collect()
+        };
+
+        let toggled_root = toggle_ascii(&ws.root().to_string_lossy());
+        let forward_slash_case_mismatch = PathBuf::from(format!(
+            "{}/skills/dangling-target/SKILL.md",
+            toggled_root.replace('\\', "/")
+        ));
+        assert_eq!(
+            ws.rel(&forward_slash_case_mismatch),
+            "skills/dangling-target/SKILL.md"
+        );
+
+        let verbatim_case_mismatch =
+            PathBuf::from(format!(r"\\?\{toggled_root}\skills\sub\..\dangling-target"));
+        assert_eq!(ws.rel(&verbatim_case_mismatch), "skills/dangling-target");
+
+        let ws_toggled = Workspace::open(PathBuf::from(&toggled_root)).unwrap();
+        let canon_nonexistent = ws_toggled
+            .canonical_root()
+            .join("skills")
+            .join("dangling-target");
+        let rel = ws_toggled.rel(&canon_nonexistent);
+        assert_eq!(rel, "skills/dangling-target");
+        assert!(!rel.contains(':'));
+    }
+}

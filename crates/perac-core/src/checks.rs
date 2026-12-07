@@ -1068,12 +1068,7 @@ fn check_cross_references(ws: &Workspace, collector: &mut Collector) {
             let exists = match dir {
                 "skills" => Catalog::exists(ws, AssetType::Skill, name),
                 "agents" => Catalog::exists(ws, AssetType::Agent, name),
-                "mcp" => {
-                    Catalog::exists(ws, AssetType::Mcp, name)
-                        || ws
-                            .confine(&format!("mcp/{name}/Cargo.toml"))
-                            .is_ok_and(|p| p.is_file())
-                }
+                "mcp" => Catalog::exists(ws, AssetType::Mcp, name),
                 "plugins" => Catalog::exists(ws, AssetType::Plugin, name),
                 _ => false,
             };
