@@ -1,0 +1,148 @@
+import { describe, expect, it } from "vitest";
+import type { ConfusionPair, PruneCard } from "../api";
+import {
+  countActionableDeprecations,
+  formatOllamaError,
+  groupPruneCards,
+  sortConfusionPairs,
+} from "./viewHelpers";
+
+describe("formatOllamaError", () => {
+  it("provides an ollama serve remediation hint for connection errors", () => {
+    const refused = formatOllamaError(
+      new Error("connection refused at http://127.0.0.1:11434"),
+    );
+    expect(refused.headline.toLowerCase()).toContain("unreachable");
+    expect(refused.hint).toContain("ollama serve");
+    expect(refused.raw).toContain("connection refused");
+
+    const cannotReach = formatOllamaError(
+      "cannot reach Ollama at http://127.0.0.1:11434 — start it with: ollama serve",
+    );
+    expect(cannotReach.hint).toContain("ollama serve");
+  });
+
+  it("provides an ollama pull remediation hint for missing/404 model errors", () => {
+    const notPulled = formatOllamaError(
+      'model "qwen2.5:7b" not pulled — run: ollama pull qwen2.5:7b',
+    );
+    expect(notPulled.headline.toLowerCase()).toContain("model");
+    expect(notPulled.hint).toContain("ollama pull qwen2.5:7b");
+
+    const http404 = formatOllamaError(new Error("HTTP 404 model not found"));
+    expect(http404.hint).toContain("ollama pull <model>");
+  });
+
+  it("formats unknown strings, Errors, and non-Error values without throwing", () => {
+    const strRes = formatOllamaError("unexpected timeout");
+    expect(strRes.headline).toBeTruthy();
+    expect(strRes.hint).toBeTruthy();
+    expect(strRes.raw).toBe("unexpected timeout");
+
+    const nullRes = formatOllamaError(null);
+    expect(nullRes.headline).toBeTruthy();
+    expect(nullRes.hint).toBeTruthy();
+    expect(typeof nullRes.raw).toBe("string");
+
+    const objRes = formatOllamaError({ code: "E_UNKNOWN", detail: 42 });
+    expect(objRes.headline).toBeTruthy();
+    expect(objRes.raw).toContain("E_UNKNOWN");
+  });
+});
+
+describe("sortConfusionPairs", () => {
+  it("sorts by count descending and breaks ties alphabetically by pair without mutating input", () => {
+    const input: ConfusionPair[] = [
+      { pair: "zeta -> alpha", count: 2 },
+      { pair: "beta -> gamma", count: 5 },
+      { pair: "alpha -> beta", count: 2 },
+      { pair: "delta -> epsilon", count: 5 },
+    ];
+    const snapshot = input.map((item) => ({ ...item }));
+
+    const sorted = sortConfusionPairs(input);
+
+    expect(sorted).toEqual([
+      { pair: "beta -> gamma", count: 5 },
+      { pair: "delta -> epsilon", count: 5 },
+      { pair: "alpha -> beta", count: 2 },
+      { pair: "zeta -> alpha", count: 2 },
+    ]);
+    expect(sorted).not.toBe(input);
+    expect(input).toEqual(snapshot);
+  });
+});
+
+describe("groupPruneCards and countActionableDeprecations", () => {
+  const sampleCards: PruneCard[] = [
+    {
+      path: "skills/stale-one",
+      asset_type: "skill",
+      name: "stale-one",
+      status: "active",
+      hits: 0,
+      last: null,
+      has_eval_result: false,
+      verdict: "deprecate",
+      reason: "0 hits in 90d",
+    },
+    {
+      path: "skills/already-dep",
+      asset_type: "skill",
+      name: "already-dep",
+      status: "deprecated",
+      hits: 0,
+      last: null,
+      has_eval_result: false,
+      verdict: "deprecate",
+      reason: "already deprecated",
+    },
+    {
+      path: "agents/broad-helper.md",
+      asset_type: "agent",
+      name: "broad-helper",
+      status: "trial",
+      hits: 2,
+      last: "2026-11-20",
+      has_eval_result: true,
+      verdict: "narrow",
+      reason: "eval verdict narrow",
+    },
+    {
+      path: "skills/core-helper",
+      asset_type: "skill",
+      name: "core-helper",
+      status: "active",
+      hits: 14,
+      last: "2026-12-06",
+      has_eval_result: true,
+      verdict: "keep",
+      reason: "used 14 times",
+    },
+  ];
+
+  it("groups cards accurately into deprecate, narrow, and keep buckets", () => {
+    const grouped = groupPruneCards(sampleCards);
+    expect(grouped.deprecate.map((c) => c.path)).toEqual([
+      "skills/stale-one",
+      "skills/already-dep",
+    ]);
+    expect(grouped.narrow.map((c) => c.path)).toEqual([
+      "agents/broad-helper.md",
+    ]);
+    expect(grouped.keep.map((c) => c.path)).toEqual(["skills/core-helper"]);
+  });
+
+  it("excludes already-deprecated items from actionable deprecation count", () => {
+    expect(countActionableDeprecations(sampleCards)).toBe(1);
+    expect(
+      countActionableDeprecations([
+        {
+          ...sampleCards[1],
+        },
+        sampleCards[2],
+        sampleCards[3],
+      ]),
+    ).toBe(0);
+  });
+});

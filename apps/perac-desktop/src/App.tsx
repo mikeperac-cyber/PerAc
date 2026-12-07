@@ -19,6 +19,8 @@ import {
 } from "./api";
 import { CatalogueView } from "./views/Catalogue";
 import { OverviewView } from "./views/Overview";
+import { RoutingEvalsView } from "./views/RoutingEvals";
+import { UsagePruneView } from "./views/UsagePrune";
 
 type NavTab = "overview" | "catalogue" | "routing" | "usage";
 
@@ -369,7 +371,6 @@ export function App() {
             onClick={() => setTab("routing")}
           >
             Routing &amp; Evals
-            <span className="tab-tag">Soon</span>
           </button>
           <button
             type="button"
@@ -377,7 +378,6 @@ export function App() {
             onClick={() => setTab("usage")}
           >
             Usage &amp; Pruning
-            <span className="tab-tag">Soon</span>
           </button>
         </nav>
       </header>
@@ -418,25 +418,20 @@ export function App() {
         )}
 
         {tab === "routing" && (
-          <section className="card placeholder-card">
-            <h2 className="section-title">Routing &amp; Evals</h2>
-            <p className="section-subtitle" style={{ marginTop: 8 }}>
-              Coming in Task 4: local Ollama model discovery, routing accuracy
-              and confusion matrix inspection, baseline vs. with-asset eval
-              runs, and human verdict overrides.
-            </p>
-          </section>
+          <RoutingEvalsView
+            key={`routing:${workspacePath}`}
+            ollamaUrl={settings?.ollamaUrl ?? "http://127.0.0.1:11434"}
+            onError={reportError}
+          />
         )}
 
         {tab === "usage" && (
-          <section className="card placeholder-card">
-            <h2 className="section-title">Usage &amp; Pruning</h2>
-            <p className="section-subtitle" style={{ marginTop: 8 }}>
-              Coming in Task 4: transcript usage counts across harnesses,
-              stale/dead-weight detection, pruning scorecards, and safe
-              deprecation with harness re-sync.
-            </p>
-          </section>
+          <UsagePruneView
+            key={`usage:${workspacePath}`}
+            defaultStaleDays={settings?.staleDays ?? 90}
+            onRefresh={() => refreshWorkspaceData()}
+            onError={reportError}
+          />
         )}
       </main>
     </div>
