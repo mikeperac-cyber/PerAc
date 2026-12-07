@@ -12,6 +12,8 @@ pub struct SyncOptions {
     pub targets: Vec<HarnessKind>,
     pub base_overrides: BTreeMap<HarnessKind, PathBuf>,
     pub profile: Option<String>,
+    #[serde(default)]
+    pub plugin: Option<String>,
     pub mcp_servers: Vec<McpServerSpec>,
     pub force: bool,
     pub apply: bool,
@@ -44,7 +46,8 @@ pub fn plan_and_apply(ws: &Workspace, opts: &SyncOptions) -> Result<SyncReport, 
     let targets = normalize_targets(&opts.targets);
     let table = load_optional_index(ws)?;
 
-    let (raw_skills, raw_agents) = select_assets(ws, opts.profile.as_deref())?;
+    let (raw_skills, raw_agents) =
+        select_assets(ws, opts.profile.as_deref(), opts.plugin.as_deref())?;
     let mut skipped = Vec::new();
     let mut warnings = Vec::new();
 
@@ -150,7 +153,17 @@ pub(crate) fn load_optional_index(ws: &Workspace) -> Result<Option<IndexTable>, 
 fn select_assets(
     ws: &Workspace,
     profile_name: Option<&str>,
+    plugin_name: Option<&str>,
 ) -> Result<(Vec<String>, Vec<String>), PeracError> {
+    if profile_name.is_some() && plugin_name.is_some() {
+        return Err(PeracError::Validation(
+            "cannot specify both profile and plugin — choose one".to_string(),
+        ));
+    }
+    if let Some(name) = plugin_name {
+        let (skills, agents, _mcp) = crate::plugins::resolve_asset_selection(ws, name)?;
+        return Ok((skills, agents));
+    }
     if let Some(name) = profile_name {
         let profile = Profile::load(ws, name)?;
         let broken = profile.unknown_entries(ws);

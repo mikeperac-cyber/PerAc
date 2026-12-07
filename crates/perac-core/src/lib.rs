@@ -5,14 +5,17 @@ pub mod catalog;
 pub mod checks;
 pub mod doctor;
 pub mod evals;
+pub mod guide;
 pub mod harness;
 pub mod index;
 pub mod link_state;
 pub mod mcp;
+pub mod plugins;
 pub mod profiles;
 pub mod provider;
 pub mod prune;
 pub mod route;
+pub mod scaffold;
 pub mod starter;
 pub mod sync;
 pub mod text;
@@ -27,15 +30,24 @@ pub use evals::{
     CriterionGrade, EvalResultSummary, EvalRunOptions, EvalRunResult, EvalTask, EvalTaskSet,
     EvalVerdict, JudgeVerdict,
 };
+pub use guide::{
+    ActionPriority, AssetRecommendation, GuideOptions, GuideReport, GuidedAction, GuidedActionKind,
+    PillarScore, TaskGuidance, WorkflowStep,
+};
 pub use harness::{
     HarnessAdapter, HarnessKind, McpCheckState, McpRegistrationStatus, McpServerSpec,
 };
 pub use index::{IndexRow, IndexTable, Status};
 pub use link_state::LinkStatus;
+pub use plugins::PluginBundle;
 pub use profiles::Profile;
-pub use provider::{GenerateRequest, LlmProvider, OllamaProvider};
+pub use provider::{
+    GenerateRequest, LlmProvider, OllamaProvider, OpenAiCompatProvider, ProviderKind,
+    create_provider,
+};
 pub use prune::{PruneCard, PruneVerdict};
 pub use route::{ConfusionPair, RouteCase, RouteCaseResult, RouteReport, RouteSuite};
+pub use scaffold::{ScaffoldOptions, ScaffoldResult};
 pub use starter::{
     HookConfigReport, InitResult, configure_git_hook, init_workspace, init_workspace_detailed,
 };

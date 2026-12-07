@@ -28,6 +28,9 @@ evals/runs/
 # pipeline runs scaffolded by `node bin/perac flow`: work product, not an asset
 .flow/
 
+# self-evolution rollback snapshots
+.perac-evolution/
+
 # OS / editor noise
 .DS_Store
 Thumbs.db

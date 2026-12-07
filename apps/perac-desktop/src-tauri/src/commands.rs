@@ -623,6 +623,7 @@ pub fn sync_harnesses_with_bases(
             targets: target.into_iter().collect(),
             base_overrides,
             profile,
+            plugin: None,
             mcp_servers: Vec::new(),
             force: false,
             apply,
