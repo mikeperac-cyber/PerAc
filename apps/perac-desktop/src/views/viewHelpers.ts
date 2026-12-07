@@ -1,4 +1,10 @@
-import { formatErrorMessage, type ConfusionPair, type PruneCard } from "../api";
+import {
+  formatErrorMessage,
+  type ConfusionPair,
+  type ProposalMetrics,
+  type ProviderKind,
+  type PruneCard,
+} from "../api";
 
 export interface OllamaErrorInfo {
   headline: string;
@@ -66,6 +72,186 @@ export function formatOllamaError(err: unknown): OllamaErrorInfo {
     headline: "Ollama request failed",
     hint: "Verify that Ollama is running (ollama serve) and the selected model is pulled (ollama pull <model>).",
     raw,
+  };
+}
+
+export function formatProviderError(
+  err: unknown,
+  provider: ProviderKind = "ollama",
+): OllamaErrorInfo {
+  if (provider === "ollama") {
+    return formatOllamaError(err);
+  }
+  const raw = formatErrorMessage(err) || "OpenAI-compatible provider request failed";
+  const lower = raw.toLowerCase();
+
+  if (lower.includes("401") || lower.includes("403") || lower.includes("authentication")) {
+    return {
+      headline: "OpenAI-compatible API authentication failed",
+      hint: "Set PERAC_API_KEY (or OPENAI_API_KEY) and verify your provider API URL in Settings.",
+      raw,
+    };
+  }
+
+  if (lower.includes("404") || (lower.includes("model") && lower.includes("not found"))) {
+    const modelName = extractPulledModelName(raw) ?? "<model>";
+    return {
+      headline: "Model not found on OpenAI-compatible endpoint",
+      hint: `Ensure model "${modelName}" is loaded in LM Studio, llama.cpp, or your configured API.`,
+      raw,
+    };
+  }
+
+  if (
+    lower.includes("cannot reach") ||
+    lower.includes("unreachable") ||
+    lower.includes("connection refused") ||
+    lower.includes("econnrefused") ||
+    lower.includes("failed to connect")
+  ) {
+    return {
+      headline: "OpenAI-compatible endpoint is unreachable",
+      hint: "Start your local server (e.g. LM Studio / llama.cpp) or update the API URL and retry.",
+      raw,
+    };
+  }
+
+  return {
+    headline: "OpenAI-compatible provider request failed",
+    hint: "Verify the API endpoint URL, loaded model ID, and network/API key settings.",
+    raw,
+  };
+}
+
+export type CommandItemCategory = "view" | "asset" | "plugin" | "action";
+
+export interface CommandItem {
+  id: string;
+  category: CommandItemCategory;
+  title: string;
+  subtitle?: string;
+  keywords?: string;
+  badge?: string;
+}
+
+export function filterCommandItems<T extends CommandItem>(
+  items: readonly T[],
+  query: string,
+): T[] {
+  const norm = query.trim().toLowerCase();
+  if (!norm) {
+    return [...items];
+  }
+  const tokens = norm.split(/\s+/).filter(Boolean);
+  const scored: { item: T; rank: number; idx: number }[] = [];
+
+  for (let idx = 0; idx < items.length; idx += 1) {
+    const item = items[idx];
+    const haystack = [
+      item.title,
+      item.subtitle ?? "",
+      item.keywords ?? "",
+      item.category,
+      item.badge ?? "",
+    ]
+      .join(" ")
+      .toLowerCase();
+
+    if (!tokens.every((tok) => haystack.includes(tok))) {
+      continue;
+    }
+
+    const titleLower = item.title.toLowerCase();
+    const rank =
+      titleLower === norm
+        ? 0
+        : titleLower.startsWith(norm)
+          ? 1
+          : titleLower.includes(norm)
+            ? 2
+            : 3;
+
+    scored.push({ item, rank, idx });
+  }
+
+  scored.sort((a, b) => a.rank - b.rank || a.idx - b.idx);
+  return scored.map((entry) => entry.item);
+}
+
+export function parseStaleDaysDraft(draft: string): number | null {
+  const trimmed = draft.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return null;
+  }
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 3650) {
+    return null;
+  }
+  return parsed;
+}
+
+export type HealthScoreTone = "ok" | "warn" | "err";
+
+export function healthScoreTone(score: number): HealthScoreTone {
+  if (!Number.isFinite(score)) {
+    return "err";
+  }
+  if (score >= 80) {
+    return "ok";
+  }
+  if (score >= 55) {
+    return "warn";
+  }
+  return "err";
+}
+
+export interface ProposalDeltaSummary {
+  accuracyText: string;
+  collisionsText: string;
+  accuracyDeltaPct: number | null;
+  collisionDelta: number;
+}
+
+export function formatProposalDelta(
+  metrics: ProposalMetrics,
+): ProposalDeltaSummary {
+  let accuracyText: string;
+  let accuracyDeltaPct: number | null = null;
+
+  if (metrics.before_accuracy === null && metrics.after_accuracy === null) {
+    accuracyText = "Accuracy: N/A";
+  } else if (metrics.before_accuracy === null && metrics.after_accuracy !== null) {
+    const afterPct = Math.round(metrics.after_accuracy * 100);
+    accuracyText = `Accuracy: N/A → ${afterPct}%`;
+  } else if (metrics.before_accuracy !== null && metrics.after_accuracy === null) {
+    const beforePct = Math.round(metrics.before_accuracy * 100);
+    accuracyText = `Accuracy: ${beforePct}% → N/A`;
+  } else {
+    const beforePct = Math.round((metrics.before_accuracy ?? 0) * 100);
+    const afterPct = Math.round((metrics.after_accuracy ?? 0) * 100);
+    accuracyDeltaPct = afterPct - beforePct;
+    if (accuracyDeltaPct > 0) {
+      accuracyText = `Accuracy: ${beforePct}% → ${afterPct}% (+${accuracyDeltaPct}%)`;
+    } else if (accuracyDeltaPct < 0) {
+      accuracyText = `Accuracy: ${beforePct}% → ${afterPct}% (${accuracyDeltaPct}%)`;
+    } else {
+      accuracyText = `Accuracy: ${afterPct}% (no change)`;
+    }
+  }
+
+  const collisionDelta = metrics.after_collisions - metrics.before_collisions;
+  const collisionsText =
+    collisionDelta < 0
+      ? `Collisions: ${metrics.before_collisions} → ${metrics.after_collisions} (${collisionDelta})`
+      : collisionDelta > 0
+        ? `Collisions: ${metrics.before_collisions} → ${metrics.after_collisions} (+${collisionDelta})`
+        : `Collisions: ${metrics.after_collisions} (unchanged)`;
+
+  return {
+    accuracyText,
+    collisionsText,
+    accuracyDeltaPct,
+    collisionDelta,
   };
 }
 

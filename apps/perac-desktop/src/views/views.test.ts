@@ -1,12 +1,18 @@
 import { describe, expect, it } from "vitest";
-import type { ConfusionPair, PruneCard } from "../api";
+import type { ConfusionPair, ProposalMetrics, PruneCard } from "../api";
 import {
   countActionableDeprecations,
   createSingleFlightRunner,
+  filterCommandItems,
   formatOllamaError,
+  formatProposalDelta,
+  formatProviderError,
   groupPruneCards,
+  healthScoreTone,
   isPruneScanStale,
+  parseStaleDaysDraft,
   sortConfusionPairs,
+  type CommandItem,
 } from "./viewHelpers";
 
 describe("formatOllamaError", () => {
@@ -268,5 +274,179 @@ describe("createSingleFlightRunner", () => {
 
     await expect(runner.trigger()).rejects.toThrow("boom");
     expect(runner.isInFlight()).toBe(false);
+  });
+});
+
+describe("filterCommandItems", () => {
+  const sampleItems: CommandItem[] = [
+    {
+      id: "view:overview",
+      category: "view",
+      title: "Overview",
+      subtitle: "Health score cockpit",
+      keywords: "dashboard checks",
+    },
+    {
+      id: "view:guidance",
+      category: "view",
+      title: "Guidance & Evolution",
+      subtitle: "Evolution Lab and Task Advisor",
+      keywords: "evolve propose",
+    },
+    {
+      id: "asset:skills/code-review",
+      category: "asset",
+      title: "code-review",
+      subtitle: "skills/code-review",
+      keywords: "review pull request diff",
+      badge: "skill",
+    },
+    {
+      id: "plugin:quality-guard",
+      category: "plugin",
+      title: "quality-guard",
+      subtitle: "plugins/quality-guard",
+      keywords: "review security audit",
+      badge: "v0.1.0",
+    },
+    {
+      id: "action:sync",
+      category: "action",
+      title: "Sync All Harnesses",
+      subtitle: "Apply workspace links",
+      keywords: "claude codex cursor gemini",
+    },
+  ];
+
+  it("returns all items unchanged when query is empty or whitespace", () => {
+    const res = filterCommandItems(sampleItems, "   ");
+    expect(res).toEqual(sampleItems);
+    expect(res).not.toBe(sampleItems);
+  });
+
+  it("matches multi-token queries across title, subtitle, keywords, category, and badge", () => {
+    expect(
+      filterCommandItems(sampleItems, "plugin security").map((i) => i.id),
+    ).toEqual(["plugin:quality-guard"]);
+
+    expect(
+      filterCommandItems(sampleItems, "skill diff").map((i) => i.id),
+    ).toEqual(["asset:skills/code-review"]);
+  });
+
+  it("ranks exact and prefix title matches ahead of keyword matches", () => {
+    const ranked = filterCommandItems(sampleItems, "review");
+    expect(ranked.map((i) => i.id)).toEqual([
+      "asset:skills/code-review",
+      "plugin:quality-guard",
+    ]);
+
+    const exactFirst = filterCommandItems(sampleItems, "code-review");
+    expect(exactFirst.map((i) => i.id)).toEqual(["asset:skills/code-review"]);
+  });
+});
+
+describe("parseStaleDaysDraft", () => {
+  it("parses valid positive integer drafts up to 3650", () => {
+    expect(parseStaleDaysDraft("1")).toBe(1);
+    expect(parseStaleDaysDraft("90")).toBe(90);
+    expect(parseStaleDaysDraft(" 3650 ")).toBe(3650);
+  });
+
+  it("returns null for empty, zero, negative, non-numeric, or out-of-range drafts", () => {
+    expect(parseStaleDaysDraft("")).toBeNull();
+    expect(parseStaleDaysDraft("   ")).toBeNull();
+    expect(parseStaleDaysDraft("0")).toBeNull();
+    expect(parseStaleDaysDraft("-7")).toBeNull();
+    expect(parseStaleDaysDraft("3651")).toBeNull();
+    expect(parseStaleDaysDraft("12.5")).toBeNull();
+    expect(parseStaleDaysDraft("30d")).toBeNull();
+  });
+});
+
+describe("healthScoreTone", () => {
+  it("maps scores into ok, warn, and err bands matching Rust grade thresholds", () => {
+    expect(healthScoreTone(100)).toBe("ok");
+    expect(healthScoreTone(80)).toBe("ok");
+    expect(healthScoreTone(79)).toBe("warn");
+    expect(healthScoreTone(55)).toBe("warn");
+    expect(healthScoreTone(54)).toBe("err");
+    expect(healthScoreTone(0)).toBe("err");
+    expect(healthScoreTone(Number.NaN)).toBe("err");
+  });
+});
+
+describe("formatProposalDelta", () => {
+  it("formats improved accuracy and reduced collisions cleanly", () => {
+    const metrics: ProposalMetrics = {
+      before_accuracy: 0.75,
+      after_accuracy: 0.9,
+      before_collisions: 2,
+      after_collisions: 0,
+    };
+    expect(formatProposalDelta(metrics)).toEqual({
+      accuracyText: "Accuracy: 75% → 90% (+15%)",
+      collisionsText: "Collisions: 2 → 0 (-2)",
+      accuracyDeltaPct: 15,
+      collisionDelta: -2,
+    });
+  });
+
+  it("handles null baseline accuracy and unchanged collisions", () => {
+    const metrics: ProposalMetrics = {
+      before_accuracy: null,
+      after_accuracy: 1,
+      before_collisions: 1,
+      after_collisions: 1,
+    };
+    expect(formatProposalDelta(metrics)).toEqual({
+      accuracyText: "Accuracy: N/A → 100%",
+      collisionsText: "Collisions: 1 (unchanged)",
+      accuracyDeltaPct: null,
+      collisionDelta: 0,
+    });
+  });
+
+  it("handles both accuracies null and negative accuracy delta", () => {
+    expect(
+      formatProposalDelta({
+        before_accuracy: null,
+        after_accuracy: null,
+        before_collisions: 0,
+        after_collisions: 1,
+      }),
+    ).toEqual({
+      accuracyText: "Accuracy: N/A",
+      collisionsText: "Collisions: 0 → 1 (+1)",
+      accuracyDeltaPct: null,
+      collisionDelta: 1,
+    });
+
+    expect(
+      formatProposalDelta({
+        before_accuracy: 0.8,
+        after_accuracy: 0.7,
+        before_collisions: 0,
+        after_collisions: 0,
+      }).accuracyText,
+    ).toBe("Accuracy: 80% → 70% (-10%)");
+  });
+});
+
+describe("formatProviderError", () => {
+  it("formats openai-compat auth and unreachable errors cleanly", () => {
+    const auth = formatProviderError(
+      "OpenAI-compatible API authentication failed (HTTP 401)",
+      "openai-compat",
+    );
+    expect(auth.headline).toContain("authentication");
+    expect(auth.hint).toContain("PERAC_API_KEY");
+
+    const unreachable = formatProviderError(
+      "cannot reach OpenAI-compatible API at http://127.0.0.1:1234/v1",
+      "openai-compat",
+    );
+    expect(unreachable.headline).toContain("unreachable");
+    expect(unreachable.hint).toContain("LM Studio");
   });
 });

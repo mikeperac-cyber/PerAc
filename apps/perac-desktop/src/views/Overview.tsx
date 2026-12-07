@@ -1,23 +1,32 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   HARNESS_ORDER,
+  getGuide,
+  openInEditor,
   repairHarnesses,
   summarizeSyncActions,
   syncHarnesses,
+  type ActionPriority,
   type DoctorReport,
   type Finding,
+  type GuideReport,
+  type GuidedAction,
   type HarnessHealth,
   type HarnessKind,
   type OverviewDto,
   type Severity,
   type SyncReport,
 } from "../api";
+import { healthScoreTone } from "./viewHelpers";
+
+export type AppNavTab = "overview" | "guidance" | "catalogue" | "routing" | "usage";
 
 interface OverviewProps {
   overview: OverviewDto | null;
   loading: boolean;
   budgetLimit: number | null;
   onRefresh: () => Promise<void>;
+  onNavigate: (tab: AppNavTab) => void;
   onError: (err: unknown) => void;
 }
 
@@ -36,6 +45,23 @@ const SEVERITY_BADGE: Record<Severity, string> = {
   warning: "badge badge-warn",
   note: "badge badge-info",
 };
+
+const PRIORITY_BADGE: Record<ActionPriority, string> = {
+  critical: "badge badge-err",
+  high: "badge badge-warn",
+  medium: "badge badge-info",
+  low: "badge badge-neutral",
+};
+
+const PRIORITY_LABEL: Record<ActionPriority, string> = {
+  critical: "Critical",
+  high: "High",
+  medium: "Medium",
+  low: "Low",
+};
+
+const RING_RADIUS = 48;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
 function sortFindings(details: readonly Finding[]): Finding[] {
   return [...details].sort(
@@ -64,6 +90,7 @@ export function OverviewView({
   loading,
   budgetLimit,
   onRefresh,
+  onNavigate,
   onError,
 }: OverviewProps) {
   const [selectedProfile, setSelectedProfile] = useState<string>("");
@@ -71,6 +98,13 @@ export function OverviewView({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionOutput, setActionOutput] = useState<ActionOutput | null>(null);
   const [showSkipped, setShowSkipped] = useState(false);
+  const [liveGuide, setLiveGuide] = useState<GuideReport | null>(null);
+  const [loadingUsageGuide, setLoadingUsageGuide] = useState(false);
+  const [copiedActionId, setCopiedActionId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setLiveGuide(null);
+  }, [overview]);
 
   const rankedFindings = useMemo(
     () => (overview ? sortFindings(overview.checks.details) : []),
@@ -126,7 +160,9 @@ export function OverviewView({
       h.drifted === 0 &&
       h.dangling === 0 &&
       h.missing === 0 &&
-      h.foreign === 0,
+      h.foreign === 0 &&
+      h.orphan === 0 &&
+      h.copy === 0,
   ).length;
   const overBudget =
     budgetLimit !== null && overview.totalTokens > budgetLimit;
@@ -135,6 +171,10 @@ export function OverviewView({
     budgetLimit ?? 0,
     ...overview.profileBudgets.map((p) => p.tokens),
   );
+  const activeGuide = liveGuide ?? overview.guide;
+  const clampedScore = Math.max(0, Math.min(100, activeGuide.health_score));
+  const scoreTone = healthScoreTone(clampedScore);
+  const ringOffset = RING_CIRCUMFERENCE * (1 - clampedScore / 100);
 
   async function handleSync(target: HarnessKind | null, apply: boolean) {
     const key = `sync-${target ?? "all"}-${apply ? "apply" : "dry"}`;
@@ -186,8 +226,316 @@ export function OverviewView({
       ? summarizeSyncActions(actionOutput.report)
       : null;
 
+  async function handleIncludeUsageInScore() {
+    setLoadingUsageGuide(true);
+    try {
+      const next = await getGuide(true);
+      setLiveGuide(next);
+    } catch (err) {
+      onError(err);
+    } finally {
+      setLoadingUsageGuide(false);
+    }
+  }
+
+  async function handleCopyCli(action: GuidedAction) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(action.cli_command);
+        setCopiedActionId(action.id);
+        window.setTimeout(() => {
+          setCopiedActionId((curr) => (curr === action.id ? null : curr));
+        }, 1600);
+      }
+    } catch (err) {
+      onError(err);
+    }
+  }
+
+  async function handleOpenTarget(path: string) {
+    setBusyAction(`open:${path}`);
+    try {
+      await openInEditor(path);
+    } catch (err) {
+      onError(err);
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  function renderGuidedActionButton(action: GuidedAction) {
+    switch (action.kind) {
+      case "repair-harnesses":
+        return (
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            disabled={busyAction !== null}
+            onClick={() => void handleRepair(null, true)}
+          >
+            {busyAction === "repair-all-apply" ? "Repairing…" : "Repair Harnesses"}
+          </button>
+        );
+      case "sync-harnesses":
+        return (
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            disabled={busyAction !== null}
+            onClick={() => void handleSync(null, true)}
+          >
+            {busyAction === "sync-all-apply" ? "Syncing…" : "Sync Harnesses"}
+          </button>
+        );
+      case "resolve-collision":
+      case "tune-description":
+      case "generate-eval-task":
+        return (
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() => onNavigate("guidance")}
+          >
+            Open Evolution Lab →
+          </button>
+        );
+      case "run-eval":
+      case "run-route":
+        return (
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() => onNavigate("routing")}
+          >
+            Open Routing &amp; Evals →
+          </button>
+        );
+      case "deprecate-unused":
+        return (
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() => onNavigate("usage")}
+          >
+            Review Usage &amp; Prune →
+          </button>
+        );
+      case "fix-check":
+      case "inspect-plugin":
+        return action.target_asset ? (
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={busyAction !== null}
+            onClick={() => void handleOpenTarget(action.target_asset!)}
+          >
+            Open Target
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => onNavigate("catalogue")}
+          >
+            Open Catalogue →
+          </button>
+        );
+    }
+  }
+
   return (
     <>
+      <section className="cockpit-grid" aria-label="Workspace Health Score Cockpit">
+        <div className="card health-cockpit-card">
+          <div className="section-header">
+            <div>
+              <h2 className="section-title">Workspace Health Score</h2>
+              <p className="section-subtitle">
+                5-pillar diagnostic combining hygiene, harness wiring, token
+                budget, eval proof, and transcript utilization.
+              </p>
+            </div>
+            <div className="toolbar-group">
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={loadingUsageGuide}
+                onClick={() => void handleIncludeUsageInScore()}
+              >
+                {loadingUsageGuide
+                  ? "Scanning Usage…"
+                  : liveGuide
+                    ? "Re-scan Usage Score"
+                    : "Include Usage Score"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => onNavigate("guidance")}
+              >
+                Guidance &amp; Evolution →
+              </button>
+            </div>
+          </div>
+
+          <div className="health-cockpit-body">
+            <div className="health-ring-col">
+              <div
+                className="health-ring-wrap"
+                role="img"
+                aria-label={`Workspace health score ${activeGuide.health_score} out of 100, Grade ${activeGuide.grade}`}
+              >
+                <svg className="health-ring-svg" viewBox="0 0 120 120">
+                  <circle
+                    className="health-ring-track"
+                    cx="60"
+                    cy="60"
+                    r={RING_RADIUS}
+                  />
+                  <circle
+                    className={`health-ring-progress ${scoreTone}`}
+                    cx="60"
+                    cy="60"
+                    r={RING_RADIUS}
+                    strokeDasharray={RING_CIRCUMFERENCE}
+                    strokeDashoffset={ringOffset}
+                  />
+                </svg>
+                <div className="health-ring-center">
+                  <span className="health-ring-score">
+                    {activeGuide.health_score}
+                  </span>
+                  <span className={`badge badge-${scoreTone === "err" ? "err" : scoreTone === "warn" ? "warn" : "ok"}`}>
+                    Grade {activeGuide.grade}
+                  </span>
+                </div>
+              </div>
+
+              <div className="health-ring-meta">
+                <span className="badge badge-neutral">
+                  {activeGuide.active_assets} active asset(s)
+                </span>
+                <span className="badge badge-neutral mono">
+                  {activeGuide.total_tokens} tok
+                </span>
+                <span
+                  className={
+                    activeGuide.routing_accuracy !== null
+                      ? activeGuide.routing_accuracy >= 0.8
+                        ? "badge badge-ok"
+                        : "badge badge-warn"
+                      : "badge badge-neutral"
+                  }
+                >
+                  {activeGuide.routing_accuracy !== null
+                    ? `${Math.round(activeGuide.routing_accuracy * 100)}% route`
+                    : "No routes"}
+                </span>
+              </div>
+            </div>
+
+            <div className="pillar-list">
+              {activeGuide.pillars.map((pillar) => {
+                const maxVal = Math.max(1, pillar.max_score);
+                const pct = Math.min(
+                  100,
+                  Math.round((pillar.score / maxVal) * 100),
+                );
+                const fillTone =
+                  pct >= 80 ? "ok" : pct >= 55 ? "warn" : "err";
+                return (
+                  <div key={pillar.pillar} className="pillar-row">
+                    <div className="pillar-row-head">
+                      <span className="pillar-name">{pillar.pillar}</span>
+                      <span className="mono pillar-score">
+                        {pillar.score} / {pillar.max_score}
+                      </span>
+                    </div>
+                    <div
+                      className="budget-track"
+                      role="progressbar"
+                      aria-valuenow={pillar.score}
+                      aria-valuemin={0}
+                      aria-valuemax={pillar.max_score}
+                      aria-label={`${pillar.pillar} score`}
+                    >
+                      <div
+                        className={`budget-fill ${fillTone}`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                    <div className="pillar-summary">{pillar.summary}</div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <div className="card guided-actions-card" aria-label="Guided Next Best Actions">
+          <div className="section-header">
+            <div>
+              <h2 className="section-title">Guided Next Best Actions</h2>
+              <p className="section-subtitle">
+                Prioritized remediation steps derived from live workspace diagnostics.
+              </p>
+            </div>
+            <span
+              className={
+                activeGuide.actions.length === 0
+                  ? "badge badge-ok"
+                  : "badge badge-info"
+              }
+            >
+              {activeGuide.actions.length} action(s)
+            </span>
+          </div>
+
+          {activeGuide.actions.length === 0 ? (
+            <div className="empty-state">
+              Workspace is in peak health — no remediation actions queued.
+            </div>
+          ) : (
+            <div className="guided-action-list">
+              {activeGuide.actions.map((action) => (
+                <article key={action.id} className="guided-action-item">
+                  <div className="guided-action-top">
+                    <div className="toolbar-group">
+                      <span className={PRIORITY_BADGE[action.priority]}>
+                        {PRIORITY_LABEL[action.priority]}
+                      </span>
+                      <span className="badge badge-neutral">{action.pillar}</span>
+                      {action.target_asset && (
+                        <span className="badge badge-info mono">
+                          {action.target_asset}
+                        </span>
+                      )}
+                    </div>
+                    {renderGuidedActionButton(action)}
+                  </div>
+
+                  <div className="guided-action-title">{action.title}</div>
+                  <div className="guided-action-reason">{action.reason}</div>
+
+                  <div className="guided-action-cli">
+                    <code className="mono guided-cli-code">
+                      {action.cli_command}
+                    </code>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      onClick={() => void handleCopyCli(action)}
+                    >
+                      {copiedActionId === action.id ? "Copied" : "Copy CLI"}
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
       <section className="kpi-grid" aria-label="Workspace KPIs">
         <div className="card kpi-card">
           <span className="kpi-label">Validation Checks</span>
@@ -726,7 +1074,10 @@ export function OverviewView({
                       role="progressbar"
                       aria-valuenow={pb.tokens}
                       aria-valuemin={0}
-                      aria-valuemax={budgetLimit ?? maxProfileTokens}
+                      aria-valuemax={Math.max(
+                        pb.tokens,
+                        budgetLimit ?? maxProfileTokens,
+                      )}
                       aria-label={`${pb.profile} token budget`}
                     >
                       <div

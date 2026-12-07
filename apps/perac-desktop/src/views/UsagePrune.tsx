@@ -14,6 +14,7 @@ import {
   formatUtcDay,
   groupPruneCards,
   isPruneScanStale,
+  parseStaleDaysDraft,
   type PruneScanParams,
 } from "./viewHelpers";
 
@@ -50,9 +51,14 @@ export function UsagePruneView({
   onError,
 }: UsagePruneProps) {
   const [days, setDays] = useState<number>(30);
-  const [staleDays, setStaleDays] = useState<number>(defaultStaleDays);
+  const [staleDaysDraft, setStaleDaysDraft] = useState<string>(
+    String(defaultStaleDays),
+  );
+  const parsedStaleDays = parseStaleDaysDraft(staleDaysDraft);
   const staleDaysRef = useRef<number>(defaultStaleDays);
-  staleDaysRef.current = staleDays;
+  if (parsedStaleDays !== null) {
+    staleDaysRef.current = parsedStaleDays;
+  }
 
   const [data, setData] = useState<UsagePruneDto | null>(null);
   const [scannedParams, setScannedParams] = useState<PruneScanParams | null>(
@@ -85,7 +91,7 @@ export function UsagePruneView({
   );
 
   useEffect(() => {
-    setStaleDays(defaultStaleDays);
+    setStaleDaysDraft(String(defaultStaleDays));
     staleDaysRef.current = defaultStaleDays;
   }, [defaultStaleDays]);
 
@@ -154,7 +160,9 @@ export function UsagePruneView({
     return sortDir === "asc" ? " ▲" : " ▼";
   }
 
-  const scanStale = isPruneScanStale({ days, staleDays }, scannedParams);
+  const scanStale =
+    parsedStaleDays === null ||
+    isPruneScanStale({ days, staleDays: parsedStaleDays }, scannedParams);
 
   async function handleDeprecateAndSync() {
     if (
@@ -169,11 +177,14 @@ export function UsagePruneView({
     }
     setApplyingPrune(true);
     setActionSummary(null);
+    let pruneSucceeded = false;
+    let refreshedAfterSync = false;
     try {
       const deprecatedPaths = await applyPrune({
         days: scannedParams.days,
         staleDays: scannedParams.staleDays,
       });
+      pruneSucceeded = true;
       const syncReport = await syncHarnesses({ apply: true });
       const syncSummary = summarizeSyncActions(syncReport);
       setActionSummary(
@@ -185,9 +196,16 @@ export function UsagePruneView({
         runScan(scannedParams.days, scannedParams.staleDays),
         onRefresh(),
       ]);
+      refreshedAfterSync = true;
     } catch (err) {
       onError(err);
     } finally {
+      if (pruneSucceeded && !refreshedAfterSync) {
+        await Promise.allSettled([
+          runScan(scannedParams.days, scannedParams.staleDays),
+          onRefresh(),
+        ]);
+      }
       setApplyingPrune(false);
     }
   }
@@ -196,13 +214,15 @@ export function UsagePruneView({
   const zeroFiles = !data || data.scan.files === 0;
   const deprecateDisabledReason = !data || !scannedParams
     ? "Waiting for transcript scan to finish."
-    : scanStale
-      ? "Parameters changed — click Scan Transcripts to refresh scorecard before deprecating."
-      : data.scan.files === 0
-        ? "Disabled: 0 transcript files scanned — PerAc refuses to mass-deprecate without transcript evidence."
-        : actionableCount === 0
-          ? "Disabled: 0 actionable deprecate candidates remain."
-          : null;
+    : parsedStaleDays === null
+      ? "Enter a valid stale days window (1–3650) and click Scan Transcripts."
+      : scanStale
+        ? "Parameters changed — click Scan Transcripts to refresh scorecard before deprecating."
+        : data.scan.files === 0
+          ? "Disabled: 0 transcript files scanned — PerAc refuses to mass-deprecate without transcript evidence."
+          : actionableCount === 0
+            ? "Disabled: 0 actionable deprecate candidates remain."
+            : null;
 
   return (
     <>
@@ -242,19 +262,20 @@ export function UsagePruneView({
               min={1}
               max={3650}
               className="input stale-days-input mono"
-              value={staleDays}
+              value={staleDaysDraft}
               disabled={busy}
-              onChange={(e) => {
-                const parsed = Number.parseInt(e.target.value, 10);
-                setStaleDays(Number.isFinite(parsed) && parsed >= 0 ? parsed : 0);
-              }}
+              onChange={(e) => setStaleDaysDraft(e.target.value)}
             />
 
             <button
               type="button"
               className="btn btn-primary"
-              disabled={busy}
-              onClick={() => void runScan(days, staleDays)}
+              disabled={busy || parsedStaleDays === null}
+              onClick={() => {
+                if (parsedStaleDays !== null) {
+                  void runScan(days, parsedStaleDays);
+                }
+              }}
             >
               {scanning ? "Scanning…" : "Scan Transcripts"}
             </button>

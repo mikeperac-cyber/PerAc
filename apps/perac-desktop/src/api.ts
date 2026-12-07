@@ -10,6 +10,23 @@ export type Severity = "problem" | "warning" | "note";
 export type EvalVerdict = "keep" | "narrow" | "remove";
 export type PruneVerdict = "keep" | "narrow" | "deprecate";
 export type HealthLevel = "ok" | "drift" | "error";
+export type ProviderKind = "ollama" | "openai-compat";
+export type ActionPriority = "critical" | "high" | "medium" | "low";
+export type GuidedActionKind =
+  | "fix-check"
+  | "repair-harnesses"
+  | "sync-harnesses"
+  | "resolve-collision"
+  | "tune-description"
+  | "generate-eval-task"
+  | "run-eval"
+  | "run-route"
+  | "deprecate-unused"
+  | "inspect-plugin";
+export type ProposalKind =
+  | "rewrite-description"
+  | "create-eval-task"
+  | "add-route-cases";
 
 export const HARNESS_ORDER: readonly HarnessKind[] = [
   "claude",
@@ -33,6 +50,8 @@ export type WorkspaceStatus =
 export interface AppSettings {
   workspacePath: string;
   ollamaUrl: string;
+  provider: ProviderKind;
+  apiUrl: string | null;
   budgetLimit: number | null;
   staleDays: number;
 }
@@ -109,6 +128,159 @@ export interface Collision {
   similarity: number;
 }
 
+export interface PillarScore {
+  pillar: string;
+  score: number;
+  max_score: number;
+  summary: string;
+}
+
+export interface GuidedAction {
+  id: string;
+  priority: ActionPriority;
+  pillar: string;
+  kind: GuidedActionKind;
+  title: string;
+  reason: string;
+  target_asset: string | null;
+  cli_command: string;
+  auto_fixable: boolean;
+}
+
+export interface GuideReport {
+  health_score: number;
+  grade: string;
+  pillars: PillarScore[];
+  actions: GuidedAction[];
+  routing_accuracy: number | null;
+  active_assets: number;
+  total_tokens: number;
+}
+
+export interface AssetRecommendation {
+  path: string;
+  asset_type: AssetType;
+  name: string;
+  description: string;
+  confidence: number;
+  matched_terms: string[];
+}
+
+export interface WorkflowStep {
+  step: number;
+  phase: string;
+  asset_path: string;
+  reason: string;
+}
+
+export interface TaskGuidance {
+  task: string;
+  recommendations: AssetRecommendation[];
+  recommended_plugins: string[];
+  ambiguity_warning: string | null;
+  workflow: WorkflowStep[];
+}
+
+export interface ProposalMetrics {
+  before_accuracy: number | null;
+  after_accuracy: number | null;
+  before_collisions: number;
+  after_collisions: number;
+}
+
+export interface EvolutionProposal {
+  id: string;
+  kind: ProposalKind;
+  asset_path: string;
+  target_file: string;
+  title: string;
+  rationale: string;
+  before_text: string | null;
+  after_text: string;
+  metrics: ProposalMetrics;
+  verified_improvement: boolean;
+}
+
+export interface EvolutionPlan {
+  provider: string;
+  baseline_accuracy: number | null;
+  baseline_collisions: number;
+  proposals: EvolutionProposal[];
+}
+
+export interface FileSnapshot {
+  rel_path: string;
+  existed: boolean;
+  previous_content: string | null;
+}
+
+export interface EvolutionRecord {
+  id: string;
+  timestamp: string;
+  summary: string;
+  proposal_ids: string[];
+  files_touched: string[];
+  rolled_back: boolean;
+  snapshots: FileSnapshot[];
+}
+
+export interface EvolutionApplyReport {
+  apply: boolean;
+  record_id: string | null;
+  applied_proposals: string[];
+  touched_files: string[];
+}
+
+export interface RollbackReport {
+  apply: boolean;
+  record_id: string;
+  restored_files: string[];
+  deleted_files: string[];
+}
+
+export interface SkillGap {
+  cluster: string;
+  occurrences: number;
+  sample_prompts: string[];
+  nearest_asset: string | null;
+  nearest_score: number;
+  suggested_name: string;
+  suggested_description: string;
+}
+
+export interface GapReport {
+  scanned_files: number;
+  extracted_prompts: number;
+  gaps: SkillGap[];
+}
+
+export interface PluginBundle {
+  name: string;
+  version: string;
+  description: string;
+  path: string;
+  harnesses: string[];
+  skills: string[];
+  agents: string[];
+  mcp: string[];
+  status: AssetStatus;
+  valid: boolean;
+  missing_entries: string[];
+}
+
+export interface ScaffoldResult {
+  path: string;
+  entry_file: string;
+  eval_task: string | null;
+  route_file: string | null;
+  index_updated: boolean;
+}
+
+export interface AssetBudgetPreviewDto {
+  tokens: number;
+  collisions: Collision[];
+}
+
 export interface OverviewDto {
   workspacePath: string;
   checks: CheckReport;
@@ -117,6 +289,7 @@ export interface OverviewDto {
   activeAssets: number;
   profileBudgets: ProfileBudget[];
   collisions: Collision[];
+  guide: GuideReport;
 }
 
 export interface CatalogueAssetDto {
@@ -141,6 +314,7 @@ export interface CatalogueDto {
   assets: CatalogueAssetDto[];
   profiles: CatalogueProfileDto[];
   collisions: Collision[];
+  plugins: PluginBundle[];
 }
 
 export interface EvalTask {
@@ -369,10 +543,14 @@ export function listEvalSuite(): Promise<EvalSuiteDto> {
 export function runRoute(options?: {
   model?: string | null;
   timeoutSecs?: number;
+  provider?: ProviderKind | null;
+  apiUrl?: string | null;
 }): Promise<RouteReport> {
   return invoke<RouteReport>("run_route", {
     model: options?.model ?? null,
     timeoutSecs: options?.timeoutSecs ?? 30,
+    provider: options?.provider ?? null,
+    apiUrl: options?.apiUrl ?? null,
   });
 }
 
@@ -381,12 +559,16 @@ export function runEval(params: {
   model: string;
   judge?: string | null;
   timeoutSecs?: number;
+  provider?: ProviderKind | null;
+  apiUrl?: string | null;
 }): Promise<EvalRunResult> {
   return invoke<EvalRunResult>("run_eval", {
     taskName: params.taskName,
     model: params.model,
     judge: params.judge ?? null,
     timeoutSecs: params.timeoutSecs ?? 60,
+    provider: params.provider ?? null,
+    apiUrl: params.apiUrl ?? null,
   });
 }
 
@@ -419,6 +601,119 @@ export function applyPrune(options?: {
   return invoke<string[]>("apply_prune", {
     days: options?.days ?? 30,
     staleDays: options?.staleDays ?? 90,
+  });
+}
+
+export function getGuide(includeUsage?: boolean): Promise<GuideReport> {
+  return invoke<GuideReport>("get_guide", {
+    includeUsage: includeUsage ?? false,
+  });
+}
+
+export function recommendForTask(
+  task: string,
+  limit?: number,
+): Promise<TaskGuidance> {
+  return invoke<TaskGuidance>("recommend_for_task", {
+    task,
+    limit: limit ?? null,
+  });
+}
+
+export function proposeEvolution(params?: {
+  model?: string | null;
+  provider?: ProviderKind | null;
+  apiUrl?: string | null;
+  timeoutSecs?: number;
+  maxProposals?: number;
+}): Promise<EvolutionPlan> {
+  return invoke<EvolutionPlan>("propose_evolution", {
+    model: params?.model ?? null,
+    provider: params?.provider ?? null,
+    apiUrl: params?.apiUrl ?? null,
+    timeoutSecs: params?.timeoutSecs ?? null,
+    maxProposals: params?.maxProposals ?? null,
+  });
+}
+
+export function applyEvolution(
+  proposals: EvolutionProposal[],
+  apply: boolean,
+): Promise<EvolutionApplyReport> {
+  return invoke<EvolutionApplyReport>("apply_evolution", {
+    proposals,
+    apply,
+  });
+}
+
+export function listEvolutionHistory(): Promise<EvolutionRecord[]> {
+  return invoke<EvolutionRecord[]>("list_evolution_history");
+}
+
+export function rollbackEvolution(
+  id: string,
+  apply: boolean,
+): Promise<RollbackReport> {
+  return invoke<RollbackReport>("rollback_evolution", { id, apply });
+}
+
+export function minePromptGaps(params?: {
+  days?: number;
+  minCount?: number;
+  maxGaps?: number;
+}): Promise<GapReport> {
+  return invoke<GapReport>("mine_prompt_gaps", {
+    days: params?.days ?? null,
+    minCount: params?.minCount ?? null,
+    maxGaps: params?.maxGaps ?? null,
+  });
+}
+
+export function syncPlugin(params: {
+  plugin: string;
+  target?: HarnessKind | null;
+  apply: boolean;
+}): Promise<SyncReport> {
+  return invoke<SyncReport>("sync_plugin", {
+    plugin: params.plugin,
+    target: params.target ?? null,
+    apply: params.apply,
+  });
+}
+
+export function createAsset(params: {
+  assetType: AssetType;
+  name: string;
+  description: string;
+  harnesses: string[];
+  withEval: boolean;
+}): Promise<ScaffoldResult> {
+  return invoke<ScaffoldResult>("create_asset", {
+    assetType: params.assetType,
+    name: params.name,
+    description: params.description,
+    harnesses: params.harnesses,
+    withEval: params.withEval,
+  });
+}
+
+export function previewAssetBudget(
+  name: string,
+  description: string,
+): Promise<AssetBudgetPreviewDto> {
+  return invoke<AssetBudgetPreviewDto>("preview_asset_budget", {
+    name,
+    description,
+  });
+}
+
+export function listProviderModels(params?: {
+  provider?: ProviderKind | null;
+  apiUrl?: string | null;
+}): Promise<string[]> {
+  return invoke<string[]>("list_provider_models", {
+    provider: params?.provider ?? null,
+    apiUrl: params?.apiUrl ?? null,
   });
 }
 

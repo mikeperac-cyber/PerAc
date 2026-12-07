@@ -15,9 +15,12 @@ vi.mock("@tauri-apps/api/event", () => ({
 
 import {
   HEALTH_UPDATED_EVENT,
+  applyEvolution,
   applyPrune,
+  createAsset,
   deriveHealthSnapshot,
   filterCatalogueAssets,
+  getGuide,
   getOverview,
   getSettings,
   getUsageAndPrune,
@@ -27,12 +30,19 @@ import {
   isUninitialized,
   listCatalogue,
   listEvalSuite,
+  listEvolutionHistory,
   listOllamaModels,
+  listProviderModels,
+  minePromptGaps,
   onHealthUpdated,
   openInEditor,
   overrideEvalVerdict,
+  previewAssetBudget,
   profileIncludesAsset,
+  proposeEvolution,
+  recommendForTask,
   repairHarnesses,
+  rollbackEvolution,
   runEval,
   runRoute,
   saveSettings,
@@ -41,8 +51,10 @@ import {
   setProfileMembership,
   summarizeSyncActions,
   syncHarnesses,
+  syncPlugin,
   type CatalogueAssetDto,
   type CatalogueProfileDto,
+  type EvolutionProposal,
   type OverviewDto,
   type SyncReport,
   type WorkspaceStatus,
@@ -247,6 +259,8 @@ describe("Tauri IPC invoke contracts", () => {
     await saveSettings({
       workspacePath: "C:/work/.perac",
       ollamaUrl: "http://127.0.0.1:11434",
+      provider: "ollama",
+      apiUrl: null,
       budgetLimit: 800,
       staleDays: 90,
     });
@@ -254,6 +268,8 @@ describe("Tauri IPC invoke contracts", () => {
       settings: {
         workspacePath: "C:/work/.perac",
         ollamaUrl: "http://127.0.0.1:11434",
+        provider: "ollama",
+        apiUrl: null,
         budgetLimit: 800,
         staleDays: 90,
       },
@@ -338,6 +354,21 @@ describe("Tauri IPC invoke contracts", () => {
     expect(invokeMock).toHaveBeenLastCalledWith("run_route", {
       model: "qwen2.5:7b",
       timeoutSecs: 45,
+      provider: null,
+      apiUrl: null,
+    });
+
+    await runRoute({
+      model: "local-qwen",
+      timeoutSecs: 30,
+      provider: "openai-compat",
+      apiUrl: "http://127.0.0.1:1234/v1",
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith("run_route", {
+      model: "local-qwen",
+      timeoutSecs: 30,
+      provider: "openai-compat",
+      apiUrl: "http://127.0.0.1:1234/v1",
     });
 
     await runEval({
@@ -351,6 +382,25 @@ describe("Tauri IPC invoke contracts", () => {
       model: "qwen2.5:7b",
       judge: "llama3.2:latest",
       timeoutSecs: 120,
+      provider: null,
+      apiUrl: null,
+    });
+
+    await runEval({
+      taskName: "librarian-find",
+      model: "local-qwen",
+      judge: null,
+      timeoutSecs: 90,
+      provider: "openai-compat",
+      apiUrl: "http://127.0.0.1:1234/v1",
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith("run_eval", {
+      taskName: "librarian-find",
+      model: "local-qwen",
+      judge: null,
+      timeoutSecs: 90,
+      provider: "openai-compat",
+      apiUrl: "http://127.0.0.1:1234/v1",
     });
 
     await overrideEvalVerdict({
@@ -374,6 +424,153 @@ describe("Tauri IPC invoke contracts", () => {
     expect(invokeMock).toHaveBeenLastCalledWith("apply_prune", {
       days: 60,
       staleDays: 90,
+    });
+  });
+
+  it("sends exact camelCase keys for v3 guide, evolution, plugin, scaffold, and provider commands", async () => {
+    await getGuide();
+    expect(invokeMock).toHaveBeenLastCalledWith("get_guide", {
+      includeUsage: false,
+    });
+
+    await getGuide(true);
+    expect(invokeMock).toHaveBeenLastCalledWith("get_guide", {
+      includeUsage: true,
+    });
+
+    await recommendForTask("audit auth endpoint");
+    expect(invokeMock).toHaveBeenLastCalledWith("recommend_for_task", {
+      task: "audit auth endpoint",
+      limit: null,
+    });
+
+    await recommendForTask("audit auth endpoint", 6);
+    expect(invokeMock).toHaveBeenLastCalledWith("recommend_for_task", {
+      task: "audit auth endpoint",
+      limit: 6,
+    });
+
+    await proposeEvolution();
+    expect(invokeMock).toHaveBeenLastCalledWith("propose_evolution", {
+      model: null,
+      provider: null,
+      apiUrl: null,
+      timeoutSecs: null,
+      maxProposals: null,
+    });
+
+    await proposeEvolution({
+      model: "qwen2.5:7b",
+      provider: "openai-compat",
+      apiUrl: "http://127.0.0.1:1234/v1",
+      timeoutSecs: 90,
+      maxProposals: 5,
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith("propose_evolution", {
+      model: "qwen2.5:7b",
+      provider: "openai-compat",
+      apiUrl: "http://127.0.0.1:1234/v1",
+      timeoutSecs: 90,
+      maxProposals: 5,
+    });
+
+    const sampleProposals: EvolutionProposal[] = [
+      {
+        id: "rewrite-skill-code-review",
+        kind: "rewrite-description",
+        asset_path: "skills/code-review",
+        target_file: "skills/code-review/SKILL.md",
+        title: "Sharpen description for skills/code-review",
+        rationale: "Disambiguates against review-triage",
+        before_text: "Use when reviewing code.",
+        after_text: "Use when reviewing pull request diffs before merge.",
+        metrics: {
+          before_accuracy: 0.75,
+          after_accuracy: 1.0,
+          before_collisions: 1,
+          after_collisions: 0,
+        },
+        verified_improvement: true,
+      },
+    ];
+
+    await applyEvolution(sampleProposals, false);
+    expect(invokeMock).toHaveBeenLastCalledWith("apply_evolution", {
+      proposals: sampleProposals,
+      apply: false,
+    });
+
+    await listEvolutionHistory();
+    expect(invokeMock).toHaveBeenLastCalledWith("list_evolution_history");
+
+    await rollbackEvolution("20261207-120000", true);
+    expect(invokeMock).toHaveBeenLastCalledWith("rollback_evolution", {
+      id: "20261207-120000",
+      apply: true,
+    });
+
+    await minePromptGaps();
+    expect(invokeMock).toHaveBeenLastCalledWith("mine_prompt_gaps", {
+      days: null,
+      minCount: null,
+      maxGaps: null,
+    });
+
+    await minePromptGaps({ days: 60, minCount: 4, maxGaps: 8 });
+    expect(invokeMock).toHaveBeenLastCalledWith("mine_prompt_gaps", {
+      days: 60,
+      minCount: 4,
+      maxGaps: 8,
+    });
+
+    await syncPlugin({ plugin: "build", apply: false });
+    expect(invokeMock).toHaveBeenLastCalledWith("sync_plugin", {
+      plugin: "build",
+      target: null,
+      apply: false,
+    });
+
+    await syncPlugin({ plugin: "build", target: "claude", apply: true });
+    expect(invokeMock).toHaveBeenLastCalledWith("sync_plugin", {
+      plugin: "build",
+      target: "claude",
+      apply: true,
+    });
+
+    await createAsset({
+      assetType: "skill",
+      name: "api-guard",
+      description: "Use when checking HTTP API contracts before release.",
+      harnesses: ["claude", "codex"],
+      withEval: true,
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith("create_asset", {
+      assetType: "skill",
+      name: "api-guard",
+      description: "Use when checking HTTP API contracts before release.",
+      harnesses: ["claude", "codex"],
+      withEval: true,
+    });
+
+    await previewAssetBudget("api-guard", "Use when checking HTTP API contracts.");
+    expect(invokeMock).toHaveBeenLastCalledWith("preview_asset_budget", {
+      name: "api-guard",
+      description: "Use when checking HTTP API contracts.",
+    });
+
+    await listProviderModels();
+    expect(invokeMock).toHaveBeenLastCalledWith("list_provider_models", {
+      provider: null,
+      apiUrl: null,
+    });
+
+    await listProviderModels({
+      provider: "openai-compat",
+      apiUrl: "http://127.0.0.1:1234/v1",
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith("list_provider_models", {
+      provider: "openai-compat",
+      apiUrl: "http://127.0.0.1:1234/v1",
     });
   });
 
@@ -467,6 +664,15 @@ describe("profileIncludesAsset and deriveHealthSnapshot", () => {
       activeAssets: 4,
       profileBudgets: [],
       collisions: [],
+      guide: {
+        health_score: 95,
+        grade: "A",
+        pillars: [],
+        actions: [],
+        routing_accuracy: 1,
+        active_assets: 4,
+        total_tokens: 500,
+      },
     };
 
     expect(deriveHealthSnapshot(baseOverview, 800)).toEqual({
