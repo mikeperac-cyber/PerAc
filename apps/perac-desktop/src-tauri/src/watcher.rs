@@ -327,6 +327,28 @@ fn send_os_notification(app: &AppHandle, snapshot: &HealthSnapshot) {
     }
 }
 
+/// Collects existing directories to watch: `ws_path`, `<ws_path>/.perac-telemetry`, and
+/// any existing harness roots from `candidate_harness_roots`.
+pub fn collect_watch_roots_with<I>(ws_path: &Path, candidate_harness_roots: I) -> BTreeSet<PathBuf>
+where
+    I: IntoIterator<Item = PathBuf>,
+{
+    let mut desired = BTreeSet::new();
+    if ws_path.is_dir() {
+        desired.insert(ws_path.to_path_buf());
+        let telemetry_dir = ws_path.join(".perac-telemetry");
+        if telemetry_dir.is_dir() {
+            desired.insert(telemetry_dir);
+        }
+    }
+    for root in candidate_harness_roots {
+        if root.is_dir() {
+            desired.insert(root);
+        }
+    }
+    desired
+}
+
 fn sync_watch_roots(
     debouncer: &mut Debouncer<RecommendedWatcher>,
     watched: &mut BTreeSet<PathBuf>,
@@ -340,16 +362,12 @@ fn sync_watch_roots(
         *last_ws_path = ws_path.clone();
     }
 
-    let mut desired = BTreeSet::new();
-    if ws_path.is_dir() {
-        desired.insert(ws_path);
-    }
-    for kind in HarnessKind::ALL {
-        let root = harness::adapter(kind).default_root();
-        if root.is_dir() {
-            desired.insert(root);
-        }
-    }
+    let desired = collect_watch_roots_with(
+        &ws_path,
+        HarnessKind::ALL
+            .into_iter()
+            .map(|kind| harness::adapter(kind).default_root()),
+    );
 
     failed.retain(|path| desired.contains(path));
 
@@ -397,7 +415,7 @@ where
         };
         if matches!(
             name,
-            "node_modules" | "target" | ".superpowers" | ".perac-evolution"
+            "node_modules" | "target" | ".superpowers" | ".perac-evolution" | ".perac-history"
         ) {
             return false;
         }

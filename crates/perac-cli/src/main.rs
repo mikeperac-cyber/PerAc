@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, Write};
+use std::fs;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use perac_core::audit::{self, AuditSeverity};
 use perac_core::budget::{self, BudgetItem, Collision, ProfileBudget};
 use perac_core::checks::{self, Severity};
 use perac_core::doctor::{self, DoctorOptions};
@@ -11,13 +13,19 @@ use perac_core::evals::{self, EvalRunOptions, EvalVerdict};
 use perac_core::evolve::{self, GapMineOptions, ProposeOptions};
 use perac_core::guide::{self, ActionPriority, GuideOptions};
 use perac_core::harness::{HarnessKind, McpServerSpec};
+use perac_core::history;
+use perac_core::hooks::{self, HookFormat};
+use perac_core::import::{self, ImportOptions};
 use perac_core::mcp;
+use perac_core::pack::{self, PackExportOptions};
+use perac_core::project::{self, ProjectManifest};
 use perac_core::provider::{self, ProviderKind};
 use perac_core::prune::{self, PruneVerdict};
+use perac_core::report::{self, ReportFormat};
 use perac_core::route;
 use perac_core::scaffold::{self, ScaffoldOptions};
 use perac_core::starter;
-use perac_core::sync::{self, SyncOptions};
+use perac_core::sync::{self, SyncMode, SyncOptions};
 use perac_core::text;
 use perac_core::usage::{self, UsageOptions, UsageSource};
 use perac_core::{AssetType, PeracError, Status, Workspace};
@@ -68,8 +76,24 @@ enum Commands {
     Evolve(EvolveArgs),
     /// Scaffold a check-clean skill, agent, or plugin bundle and update INDEX.md
     New(NewArgs),
-    /// Serve the embedded read-only stdio MCP server (7 tools)
+    /// Serve the embedded read-only stdio MCP server (9 tools)
     Mcp,
+    /// Run static zero-LLM security audit across workspace or target path
+    Audit(AuditArgs),
+    /// Quarantine, audit, and import external skills, agents, MCP servers, or packs
+    Import(ImportArgs),
+    /// Export, inspect, or install portable .perac-pack.json bundles
+    Pack(PackArgs),
+    /// Detect repository stack, initialize perac.toml, and sync project-local harnesses
+    Project(ProjectArgs),
+    /// Execute fast runtime guardrail and telemetry hooks (reads JSON payload from stdin)
+    Hook(HookArgs),
+    /// Inspect and install PerAc runtime hooks in supported harness settings
+    Hooks(HooksArgs),
+    /// View or record workspace health, security, and routing trend history
+    History(HistoryArgs),
+    /// Generate portable SVG badge, Markdown summary, or JSON workspace report
+    Report(ReportArgs),
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,6 +218,22 @@ struct InitArgs {
     apply: bool,
 }
 
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum SyncModeArg {
+    #[default]
+    Full,
+    Lazy,
+}
+
+impl From<SyncModeArg> for SyncMode {
+    fn from(value: SyncModeArg) -> Self {
+        match value {
+            SyncModeArg::Full => SyncMode::Full,
+            SyncModeArg::Lazy => SyncMode::Lazy,
+        }
+    }
+}
+
 #[derive(Args)]
 struct SyncArgs {
     /// Target harness(es) to sync
@@ -211,6 +251,10 @@ struct SyncArgs {
     /// Override destination directory (requires a single --target)
     #[arg(long)]
     dest: Option<PathBuf>,
+
+    /// Sync all selected skills (`full`) or only the on-demand `perac-router` stub (`lazy`)
+    #[arg(long, value_enum, default_value_t = SyncModeArg::Full)]
+    mode: SyncModeArg,
 
     /// Apply filesystem changes to harness targets (dry-run otherwise)
     #[arg(long)]
@@ -231,7 +275,7 @@ struct DoctorArgs {
     #[arg(long)]
     dest: Option<PathBuf>,
 
-    /// Plan or execute mechanical repairs (dangling links, identical copies, drifted Cursor .mdc)
+    /// Plan or execute mechanical repairs (dangling links, identical copies, drifted generated rules)
     #[arg(long)]
     fix: bool,
 
@@ -404,6 +448,10 @@ struct GuideArgs {
     /// Scan local harness transcripts for Utilization scoring
     #[arg(long)]
     usage: bool,
+
+    /// Record a deduplicated health snapshot to .perac-history/snapshots.jsonl
+    #[arg(long)]
+    record: bool,
 }
 
 #[derive(Args)]
@@ -511,6 +559,296 @@ struct NewArgs {
     with_eval: bool,
 }
 
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum AuditSeverityArg {
+    Critical,
+    High,
+    Medium,
+    Low,
+}
+
+impl From<AuditSeverityArg> for AuditSeverity {
+    fn from(value: AuditSeverityArg) -> Self {
+        match value {
+            AuditSeverityArg::Critical => AuditSeverity::Critical,
+            AuditSeverityArg::High => AuditSeverity::High,
+            AuditSeverityArg::Medium => AuditSeverity::Medium,
+            AuditSeverityArg::Low => AuditSeverity::Low,
+        }
+    }
+}
+
+#[derive(Args)]
+struct AuditArgs {
+    /// Audit an arbitrary file or directory instead of the workspace
+    #[arg(long, value_name = "PATH")]
+    path: Option<PathBuf>,
+
+    /// Minimum required trust score (0..=100); exits 1 if below
+    #[arg(long, value_parser = clap::value_parser!(u8).range(0..=100))]
+    min_score: Option<u8>,
+
+    /// Exit 1 when any non-waived finding reaches or exceeds this severity
+    #[arg(long, value_enum)]
+    fail_on: Option<AuditSeverityArg>,
+}
+
+#[derive(Args)]
+struct ImportArgs {
+    /// Local directory, file, .perac-pack.json bundle, Git URL, or github:<owner>/<repo>
+    source: String,
+
+    /// Override imported asset name (kebab-case)
+    #[arg(long)]
+    name: Option<String>,
+
+    /// Relative subdirectory inside a directory or Git repository
+    #[arg(long)]
+    subpath: Option<String>,
+
+    /// Git branch, tag, or commit ref when importing from Git
+    #[arg(long = "ref")]
+    git_ref: Option<String>,
+
+    /// Install normalized assets into the workspace and update INDEX.md (dry-run otherwise)
+    #[arg(long)]
+    apply: bool,
+
+    /// Allow installing even when non-waived Critical security findings exist
+    #[arg(long)]
+    allow_risky: bool,
+}
+
+#[derive(Args)]
+struct PackArgs {
+    #[command(subcommand)]
+    command: PackSubcommand,
+}
+
+#[derive(Subcommand)]
+enum PackSubcommand {
+    /// Export non-deprecated workspace assets into a SHA-256-verified .perac-pack.json bundle
+    Export {
+        /// Profile name to export instead of the whole workspace
+        #[arg(long)]
+        profile: Option<String>,
+        /// Plugin bundle name to export instead of the whole workspace
+        #[arg(long)]
+        plugin: Option<String>,
+        /// Override pack name in manifest metadata
+        #[arg(long)]
+        name: Option<String>,
+        /// Override pack description in manifest metadata
+        #[arg(long)]
+        description: Option<String>,
+        /// Allow export even when secret/machine-path or Critical audit findings exist
+        #[arg(long)]
+        allow_risky: bool,
+        /// Write pretty JSON pack to FILE (prints to stdout if omitted)
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
+    /// Verify integrity and inspect contents of a .perac-pack.json bundle
+    Inspect {
+        /// Path to .perac-pack.json bundle
+        file: PathBuf,
+    },
+    /// Quarantine-audit and install a .perac-pack.json bundle into the workspace
+    Install {
+        /// Path to .perac-pack.json bundle
+        file: PathBuf,
+        /// Install pack assets into the workspace (dry-run otherwise)
+        #[arg(long)]
+        apply: bool,
+        /// Allow installing even when non-waived Critical security findings exist
+        #[arg(long)]
+        allow_risky: bool,
+    },
+}
+
+#[derive(Args)]
+struct ProjectArgs {
+    #[command(subcommand)]
+    command: ProjectSubcommand,
+}
+
+#[derive(Subcommand)]
+enum ProjectSubcommand {
+    /// Detect repository tech stacks and recommend profiles, plugins, and skills
+    Detect {
+        /// Project directory to inspect
+        #[arg(long, default_value = ".", value_name = "PATH")]
+        dir: PathBuf,
+    },
+    /// Preview or write a repo-local perac.toml overlay manifest (dry-run by default)
+    Init {
+        /// Project directory where perac.toml is located
+        #[arg(long, default_value = ".", value_name = "PATH")]
+        dir: PathBuf,
+        /// Workspace profile name (auto-detected from stack when omitted)
+        #[arg(long)]
+        profile: Option<String>,
+        /// Plugin bundle(s) to include (auto-detected from stack when omitted)
+        #[arg(long = "plugin", value_delimiter = ',')]
+        plugins: Vec<String>,
+        /// Target harness(es) for project-local sync
+        #[arg(long = "target", value_enum, value_delimiter = ',')]
+        targets: Vec<TargetArg>,
+        /// Sync mode for project-local harnesses
+        #[arg(long, value_enum, default_value_t = SyncModeArg::Full)]
+        mode: SyncModeArg,
+        /// Maximum carried standing context tokens allowed for this project
+        #[arg(long)]
+        budget_max: Option<usize>,
+        /// Repo-relative guardrail policy TOML file (e.g. policies/guardrails.toml)
+        #[arg(long, value_name = "REL")]
+        guardrails: Option<String>,
+        /// Write perac.toml to disk with backup if updating (dry-run otherwise)
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Sync perac.toml profile and plugins into project-local harness directories
+    Sync {
+        /// Project directory containing perac.toml
+        #[arg(long, default_value = ".", value_name = "PATH")]
+        dir: PathBuf,
+        /// Write portable project-local harness files (dry-run otherwise)
+        #[arg(long)]
+        apply: bool,
+        /// Replace existing local files after creating timestamped backups
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum HookFormatArg {
+    #[default]
+    Auto,
+    Claude,
+    Gemini,
+    Generic,
+}
+
+impl From<HookFormatArg> for HookFormat {
+    fn from(value: HookFormatArg) -> Self {
+        match value {
+            HookFormatArg::Auto => HookFormat::Auto,
+            HookFormatArg::Claude => HookFormat::Claude,
+            HookFormatArg::Gemini => HookFormat::Gemini,
+            HookFormatArg::Generic => HookFormat::Generic,
+        }
+    }
+}
+
+#[derive(Args)]
+struct HookArgs {
+    #[command(subcommand)]
+    event: HookEventSubcommand,
+}
+
+#[derive(Subcommand)]
+enum HookEventSubcommand {
+    /// Evaluate pre-tool guardrails against JSON payload on stdin (exits 2 on block)
+    PreTool {
+        /// Output dialect for hook responses
+        #[arg(long, value_enum, default_value_t = HookFormatArg::Auto)]
+        format: HookFormatArg,
+        /// Working directory override for repo-local guardrail discovery
+        #[arg(long, value_name = "PATH")]
+        cwd: Option<PathBuf>,
+    },
+    /// Suggest a matching skill as additionalContext on prompt submission
+    PromptSubmit {
+        /// Output dialect for hook responses
+        #[arg(long, value_enum, default_value_t = HookFormatArg::Auto)]
+        format: HookFormatArg,
+    },
+    /// Record post-tool telemetry event to .perac-telemetry/events.jsonl
+    PostTool {
+        /// Output dialect for hook responses
+        #[arg(long, value_enum, default_value_t = HookFormatArg::Auto)]
+        format: HookFormatArg,
+    },
+}
+
+#[derive(Args)]
+struct HooksArgs {
+    #[command(subcommand)]
+    command: HooksSubcommand,
+}
+
+#[derive(Subcommand)]
+enum HooksSubcommand {
+    /// Inspect PerAc hook installation status across harnesses
+    Status {
+        /// Target harness(es) to inspect
+        #[arg(long = "target", value_enum, value_delimiter = ',')]
+        targets: Vec<TargetArg>,
+        /// Override destination directory (requires a single --target)
+        #[arg(long)]
+        dest: Option<PathBuf>,
+    },
+    /// Preview or install PerAc hooks in supported harness settings (dry-run by default)
+    Install {
+        /// Target harness(es) to configure
+        #[arg(long = "target", value_enum, value_delimiter = ',')]
+        targets: Vec<TargetArg>,
+        /// Override destination directory (requires a single --target)
+        #[arg(long)]
+        dest: Option<PathBuf>,
+        /// Write hook entries to harness settings.json with backup (dry-run otherwise)
+        #[arg(long)]
+        apply: bool,
+    },
+}
+
+#[derive(Args)]
+#[command(args_conflicts_with_subcommands = true)]
+struct HistoryArgs {
+    /// Maximum number of snapshots to display
+    #[arg(long, default_value_t = 30)]
+    limit: usize,
+
+    #[command(subcommand)]
+    command: Option<HistorySubcommand>,
+}
+
+#[derive(Subcommand)]
+enum HistorySubcommand {
+    /// Compute a workspace health snapshot and append it if metrics changed
+    Record,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum ReportFormatArg {
+    #[default]
+    Md,
+    Svg,
+    Json,
+}
+
+impl From<ReportFormatArg> for ReportFormat {
+    fn from(value: ReportFormatArg) -> Self {
+        match value {
+            ReportFormatArg::Md => ReportFormat::Markdown,
+            ReportFormatArg::Svg => ReportFormat::Svg,
+            ReportFormatArg::Json => ReportFormat::Json,
+        }
+    }
+}
+
+#[derive(Args)]
+struct ReportArgs {
+    /// Report output format (global --json forces json)
+    #[arg(long, value_enum, default_value_t = ReportFormatArg::Md)]
+    format: ReportFormatArg,
+
+    /// Write rendered report to FILE instead of stdout
+    #[arg(long, value_name = "FILE")]
+    out: Option<PathBuf>,
+}
+
 enum CliError {
     Usage(String),
     Runtime(String),
@@ -560,6 +898,14 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
         Commands::Evolve(args) => run_evolve(ws_arg, json, args),
         Commands::New(args) => run_new(ws_arg, json, args),
         Commands::Mcp => run_mcp(ws_arg),
+        Commands::Audit(args) => run_audit(ws_arg, json, args),
+        Commands::Import(args) => run_import_cmd(ws_arg, json, args),
+        Commands::Pack(args) => run_pack(ws_arg, json, args),
+        Commands::Project(args) => run_project(ws_arg, json, args),
+        Commands::Hook(args) => run_hook(ws_arg, args),
+        Commands::Hooks(args) => run_hooks(ws_arg, json, args),
+        Commands::History(args) => run_history(ws_arg, json, args),
+        Commands::Report(args) => run_report(ws_arg, json, args),
     }
 }
 
@@ -737,6 +1083,7 @@ fn run_sync(explicit_ws: Option<&Path>, json: bool, args: SyncArgs) -> Result<()
             profile: args.profile,
             plugin: args.plugin,
             mcp_servers: Vec::new(),
+            mode: args.mode.into(),
             force: args.force,
             apply: args.apply,
             ..Default::default()
@@ -1562,8 +1909,18 @@ fn run_guide(explicit_ws: Option<&Path>, json: bool, args: GuideArgs) -> Result<
     }
 
     let ws = open_workspace(explicit_ws)?;
+    let guide_opts = GuideOptions {
+        budget_limit: args.budget_limit,
+        stale_days: 90,
+        include_usage: args.usage,
+        ..Default::default()
+    };
+
     if let Some(task) = args.task.as_deref() {
         let guidance = guide::recommend_for_task(&ws, task, args.limit);
+        if args.record {
+            let _ = history::record_snapshot(&ws, &guide_opts)?;
+        }
         if json {
             return emit_json(&guidance);
         }
@@ -1604,15 +1961,12 @@ fn run_guide(explicit_ws: Option<&Path>, json: bool, args: GuideArgs) -> Result<
         return Ok(());
     }
 
-    let report = guide::diagnose(
-        &ws,
-        &GuideOptions {
-            budget_limit: args.budget_limit,
-            stale_days: 90,
-            include_usage: args.usage,
-            ..Default::default()
-        },
-    )?;
+    let report = guide::diagnose(&ws, &guide_opts)?;
+    let recorded = if args.record {
+        Some(history::record_snapshot(&ws, &guide_opts)?.1)
+    } else {
+        None
+    };
 
     if json {
         return emit_json(&report);
@@ -1651,6 +2005,13 @@ fn run_guide(explicit_ws: Option<&Path>, json: bool, args: GuideArgs) -> Result<
                 "  [{:<8}] {} — {} ({})",
                 prio, action.title, action.reason, action.cli_command
             );
+        }
+    }
+    if let Some(appended) = recorded {
+        if appended {
+            println!("\nrecorded snapshot to {}", history::HISTORY_REL_PATH);
+        } else {
+            println!("\nhistory snapshot unchanged (deduplicated)");
         }
     }
     Ok(())
@@ -1963,5 +2324,624 @@ fn run_mcp(explicit_ws: Option<&Path>) -> Result<(), CliError> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     mcp::serve_stdio(&ws, stdin.lock(), stdout.lock())?;
+    Ok(())
+}
+
+fn run_audit(explicit_ws: Option<&Path>, json: bool, args: AuditArgs) -> Result<(), CliError> {
+    let report = match args.path.as_deref() {
+        Some(path) => audit::scan_path(path)?,
+        None => {
+            let ws = open_workspace(explicit_ws)?;
+            audit::scan_workspace(&ws)?
+        }
+    };
+    let failed = audit::fails_threshold(&report, args.min_score, args.fail_on.map(Into::into));
+
+    if json {
+        emit_json(&report)?;
+    } else {
+        println!(
+            "Trust Score: {}/100 ({}) — {} file(s) scanned, {} finding(s) ({} waived)",
+            report.trust_score,
+            report.grade,
+            report.files_scanned,
+            report.findings.len(),
+            report.waived_count
+        );
+        for finding in &report.findings {
+            let sev = match finding.severity {
+                AuditSeverity::Critical => "critical",
+                AuditSeverity::High => "high",
+                AuditSeverity::Medium => "medium",
+                AuditSeverity::Low => "low",
+            };
+            let loc = finding
+                .line
+                .map(|l| format!("{}:{l}", finding.path))
+                .unwrap_or_else(|| finding.path.clone());
+            let waived_tag = if finding.waived { " [waived]" } else { "" };
+            println!(
+                "  [{:<8}] {} ({loc}){waived_tag} — {}",
+                sev, finding.rule_id, finding.message
+            );
+            println!("             remediation: {}", finding.remediation);
+        }
+    }
+
+    if failed {
+        let active_findings = report.findings.iter().filter(|f| !f.waived).count();
+        eprintln!(
+            "audit threshold failed (trust score {}/100, {active_findings} active finding(s))",
+            report.trust_score
+        );
+        return Err(CliError::Silent(1));
+    }
+    Ok(())
+}
+
+fn run_import_cmd(
+    explicit_ws: Option<&Path>,
+    json: bool,
+    args: ImportArgs,
+) -> Result<(), CliError> {
+    let ws = open_workspace(explicit_ws)?;
+    execute_import(
+        &ws,
+        json,
+        ImportOptions {
+            source: args.source,
+            name_override: args.name,
+            subpath: args.subpath,
+            git_ref: args.git_ref,
+            apply: args.apply,
+            allow_risky: args.allow_risky,
+        },
+    )
+}
+
+fn execute_import(ws: &Workspace, json: bool, opts: ImportOptions) -> Result<(), CliError> {
+    let report = import::run_import(ws, &opts)?;
+
+    if json {
+        emit_json(&report)?;
+    } else {
+        let mode_label = if report.applied {
+            "applied"
+        } else if report.blocked_by_security && opts.apply {
+            "blocked"
+        } else {
+            "dry run"
+        };
+        println!(
+            "import ({mode_label}) from {} — trust {}/100 ({}), {} asset(s)",
+            report.source,
+            report.audit.trust_score,
+            report.audit.grade,
+            report.assets.len()
+        );
+        for asset in &report.assets {
+            println!(
+                "  {:<6} {} (+{} token(s))",
+                asset.asset_type, asset.target_path, asset.token_delta
+            );
+            for note in &asset.normalized_notes {
+                println!("         note: {note}");
+            }
+        }
+        if !report.new_collisions.is_empty() {
+            println!("new description collisions:");
+            for pair in &report.new_collisions {
+                println!("  {:.2}  {}  ~  {}", pair.similarity, pair.a, pair.b);
+            }
+        }
+        if let (Some(before), Some(after)) =
+            (report.route_accuracy_before, report.route_accuracy_after)
+        {
+            println!(
+                "routing accuracy: {:.1}% -> {:.1}%",
+                before * 100.0,
+                after * 100.0
+            );
+        }
+        for warning in &report.warnings {
+            eprintln!("! {warning}");
+        }
+        if !opts.apply {
+            println!("\ndry run — nothing changed. Re-run with --apply to install.");
+        }
+    }
+
+    if report.blocked_by_security && opts.apply {
+        eprintln!(
+            "import blocked: critical security findings detected (re-run with --allow-risky to override)"
+        );
+        return Err(CliError::Silent(1));
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct PackExportJson {
+    out: String,
+    name: String,
+    version: u32,
+    trust_score: u8,
+    assets: usize,
+}
+
+fn write_output_file(path: &Path, content: &str) -> Result<(), CliError> {
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.is_file())
+    {
+        return Err(CliError::Runtime(format!(
+            "output path \"{}\" must be a regular file, not a symlink or directory",
+            path.display()
+        )));
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(PeracError::from)?;
+    }
+    let normalized = if content.ends_with('\n') {
+        content.to_string()
+    } else {
+        format!("{content}\n")
+    };
+    fs::write(path, normalized.as_bytes()).map_err(PeracError::from)?;
+    Ok(())
+}
+
+fn run_pack(explicit_ws: Option<&Path>, json: bool, args: PackArgs) -> Result<(), CliError> {
+    match args.command {
+        PackSubcommand::Export {
+            profile,
+            plugin,
+            name,
+            description,
+            allow_risky,
+            out,
+        } => {
+            if profile.is_some() && plugin.is_some() {
+                return Err(CliError::Usage(
+                    "--profile and --plugin are mutually exclusive — choose one".to_string(),
+                ));
+            }
+            let ws = open_workspace(explicit_ws)?;
+            let pack = pack::export_pack(
+                &ws,
+                &PackExportOptions {
+                    name,
+                    description,
+                    profile,
+                    plugin,
+                    allow_risky,
+                },
+            )?;
+            let rendered = serde_json::to_string_pretty(&pack).map_err(PeracError::from)?;
+            if let Some(out_path) = out {
+                write_output_file(&out_path, &rendered)?;
+                if json {
+                    emit_json(&PackExportJson {
+                        out: out_path.to_string_lossy().into_owned(),
+                        name: pack.name,
+                        version: pack.version,
+                        trust_score: pack.trust_score,
+                        assets: pack.assets.len(),
+                    })?;
+                } else {
+                    println!(
+                        "exported pack \"{}\" ({} asset(s), trust {}/100) to {}",
+                        pack.name,
+                        pack.assets.len(),
+                        pack.trust_score,
+                        out_path.display()
+                    );
+                }
+            } else {
+                println!("{rendered}");
+            }
+            Ok(())
+        }
+        PackSubcommand::Inspect { file } => {
+            let pack = pack::load_and_verify_pack(&file)?;
+            if json {
+                emit_json(&pack)?;
+            } else {
+                println!(
+                    "Pack: {} (v{}, trust {}/100, created {})",
+                    pack.name, pack.version, pack.trust_score, pack.created_at
+                );
+                println!("Description: {}", pack.description);
+                if !pack.profiles.is_empty() {
+                    println!("Profiles: {}", pack.profiles.join(", "));
+                }
+                if !pack.plugins.is_empty() {
+                    println!("Plugins:  {}", pack.plugins.join(", "));
+                }
+                println!("{} asset(s):", pack.assets.len());
+                for asset in &pack.assets {
+                    println!(
+                        "  {:<6} {:<30} {} file(s)  sha256:{}",
+                        asset.asset_type,
+                        asset.path,
+                        asset.files.len(),
+                        &asset.sha256[..12.min(asset.sha256.len())]
+                    );
+                }
+            }
+            Ok(())
+        }
+        PackSubcommand::Install {
+            file,
+            apply,
+            allow_risky,
+        } => {
+            let ws = open_workspace(explicit_ws)?;
+            execute_import(
+                &ws,
+                json,
+                ImportOptions {
+                    source: file.to_string_lossy().into_owned(),
+                    name_override: None,
+                    subpath: None,
+                    git_ref: None,
+                    apply,
+                    allow_risky,
+                },
+            )
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct ProjectInitJson {
+    path: String,
+    apply: bool,
+    wrote: bool,
+    manifest: ProjectManifest,
+    toml: String,
+}
+
+fn open_project_workspace(explicit_ws: Option<&Path>, dir: &Path) -> Result<Workspace, CliError> {
+    if explicit_ws.is_some() {
+        return open_workspace(explicit_ws);
+    }
+    if let Ok(Some(manifest)) = project::load_manifest(dir)
+        && let Some(ref ws_override) = manifest.workspace
+    {
+        let candidate = Path::new(ws_override);
+        let resolved = if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            dir.join(candidate)
+        };
+        return Ok(Workspace::open(resolved)?);
+    }
+    open_workspace(None)
+}
+
+fn run_project(explicit_ws: Option<&Path>, json: bool, args: ProjectArgs) -> Result<(), CliError> {
+    match args.command {
+        ProjectSubcommand::Detect { dir } => {
+            if !dir.is_dir() {
+                return Err(CliError::Runtime(format!(
+                    "project directory \"{}\" does not exist or is not a directory",
+                    dir.display()
+                )));
+            }
+            let ws = open_workspace(explicit_ws)?;
+            let detection = project::detect_stack(&dir, &ws);
+            if json {
+                emit_json(&detection)?;
+            } else if detection.detected_stacks.is_empty() {
+                println!("no known project stacks detected in {}", dir.display());
+            } else {
+                println!("detected stacks: {}", detection.detected_stacks.join(", "));
+                if let Some(ref prof) = detection.recommended_profile {
+                    println!("recommended profile: {prof}");
+                }
+                if !detection.recommended_plugins.is_empty() {
+                    println!(
+                        "recommended plugins: {}",
+                        detection.recommended_plugins.join(", ")
+                    );
+                }
+                if !detection.recommended_skills.is_empty() {
+                    println!(
+                        "recommended skills:  {}",
+                        detection.recommended_skills.join(", ")
+                    );
+                }
+            }
+            Ok(())
+        }
+        ProjectSubcommand::Init {
+            dir,
+            profile,
+            plugins,
+            targets,
+            mode,
+            budget_max,
+            guardrails,
+            apply,
+        } => {
+            if budget_max == Some(0) {
+                return Err(CliError::Usage(
+                    "--budget-max must be a positive integer".to_string(),
+                ));
+            }
+            let (harnesses, _) = resolve_targets_and_bases(&targets, None)?;
+            let ws = open_workspace(explicit_ws)?;
+            let detected =
+                (profile.is_none() || plugins.is_empty()).then(|| project::detect_stack(&dir, &ws));
+            let resolved_profile = profile.or_else(|| {
+                detected
+                    .as_ref()
+                    .and_then(|d| d.recommended_profile.clone())
+            });
+            let resolved_plugins = if plugins.is_empty() {
+                detected.map(|d| d.recommended_plugins).unwrap_or_default()
+            } else {
+                plugins
+            };
+
+            let manifest = ProjectManifest {
+                version: 1,
+                workspace: None,
+                profile: resolved_profile,
+                plugins: resolved_plugins,
+                harnesses,
+                sync_mode: mode.into(),
+                budget_max,
+                guardrails,
+            };
+            let (manifest_path, rendered, wrote) =
+                project::init_project(&dir, &ws, &manifest, apply)?;
+
+            if json {
+                emit_json(&ProjectInitJson {
+                    path: manifest_path.to_string_lossy().into_owned(),
+                    apply,
+                    wrote,
+                    manifest,
+                    toml: rendered,
+                })?;
+            } else {
+                let verb = if wrote {
+                    "wrote"
+                } else if apply {
+                    "unchanged"
+                } else {
+                    "planned"
+                };
+                println!("{verb} {}", manifest_path.display());
+                println!("\n{}", rendered.trim_end());
+                if !apply {
+                    println!(
+                        "\ndry run — nothing changed. Re-run with --apply to write perac.toml."
+                    );
+                }
+            }
+            Ok(())
+        }
+        ProjectSubcommand::Sync { dir, apply, force } => {
+            let ws = open_project_workspace(explicit_ws, &dir)?;
+            let report = project::sync_project(&ws, &dir, apply, force)?;
+
+            if json {
+                emit_json(&report)?;
+            } else {
+                println!(
+                    "project {} (mode: {}, carried {} / full {} token(s), budget_ok={})",
+                    report.project_dir,
+                    report.sync_mode,
+                    report.carried_tokens,
+                    report.full_tokens,
+                    report.budget_ok
+                );
+                print_sync_summary(&report.sync);
+                if !apply {
+                    println!(
+                        "\ndry run — nothing changed. Re-run with --apply to write project files."
+                    );
+                }
+            }
+
+            if !report.budget_ok {
+                eprintln!(
+                    "project budget exceeded: carried {} token(s) exceeds budget_max",
+                    report.carried_tokens
+                );
+                return Err(CliError::Silent(1));
+            }
+            Ok(())
+        }
+    }
+}
+
+fn read_stdin_json_payload() -> Result<serde_json::Value, CliError> {
+    let mut raw = String::new();
+    io::stdin()
+        .read_to_string(&mut raw)
+        .map_err(PeracError::from)?;
+    if raw.trim().is_empty() {
+        Ok(serde_json::json!({}))
+    } else {
+        Ok(serde_json::from_str(&raw).map_err(PeracError::from)?)
+    }
+}
+
+fn run_hook(explicit_ws: Option<&Path>, args: HookArgs) -> Result<(), CliError> {
+    let payload = read_stdin_json_payload()?;
+    let ws = open_workspace(explicit_ws)?;
+
+    let outcome = match args.event {
+        HookEventSubcommand::PreTool { format, cwd } => {
+            hooks::handle_pre_tool(&ws, &payload, format.into(), cwd.as_deref())?
+        }
+        HookEventSubcommand::PromptSubmit { format } => {
+            hooks::handle_prompt_submit(&ws, &payload, format.into())?
+        }
+        HookEventSubcommand::PostTool { .. } => hooks::handle_post_tool(&ws, &payload)?,
+    };
+
+    if let Some(ref msg) = outcome.stderr_message {
+        eprintln!("{msg}");
+    }
+    let compact = serde_json::to_string(&outcome.stdout_json).map_err(PeracError::from)?;
+    println!("{compact}");
+
+    if outcome.exit_code != 0 {
+        return Err(CliError::Silent(
+            u8::try_from(outcome.exit_code).unwrap_or(1),
+        ));
+    }
+    Ok(())
+}
+
+fn run_hooks(_explicit_ws: Option<&Path>, json: bool, args: HooksArgs) -> Result<(), CliError> {
+    match args.command {
+        HooksSubcommand::Status { targets, dest } => {
+            let (kinds, base_overrides) = resolve_targets_and_bases(&targets, dest.as_deref())?;
+            let statuses = hooks::hooks_status(&kinds, &base_overrides);
+            if json {
+                emit_json(&statuses)?;
+            } else {
+                print_hook_statuses(&statuses);
+            }
+            Ok(())
+        }
+        HooksSubcommand::Install {
+            targets,
+            dest,
+            apply,
+        } => {
+            let (kinds, base_overrides) = resolve_targets_and_bases(&targets, dest.as_deref())?;
+            let ws = open_workspace(_explicit_ws)?;
+            let statuses = hooks::install_hooks(&ws, &kinds, &base_overrides, apply)?;
+            if json {
+                emit_json(&statuses)?;
+            } else {
+                print_hook_statuses(&statuses);
+                if !apply {
+                    println!(
+                        "\ndry run — nothing changed. Re-run with --apply to write hook entries."
+                    );
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn print_hook_statuses(statuses: &[perac_core::HookInstallStatus]) {
+    for status in statuses {
+        let bak = status
+            .backup
+            .as_deref()
+            .map(|b| format!(" (backup: {b})"))
+            .unwrap_or_default();
+        let note = status
+            .note
+            .as_deref()
+            .map(|n| format!(" — {n}"))
+            .unwrap_or_default();
+        println!(
+            "  {:<8} supported={:<5} installed={:<5} {}{bak}{note}",
+            status.harness, status.supported, status.installed, status.action
+        );
+    }
+}
+
+#[derive(Serialize)]
+struct HistoryRecordJson {
+    snapshot: perac_core::HistorySnapshot,
+    appended: bool,
+}
+
+fn run_history(explicit_ws: Option<&Path>, json: bool, args: HistoryArgs) -> Result<(), CliError> {
+    let ws = open_workspace(explicit_ws)?;
+    match args.command {
+        Some(HistorySubcommand::Record) => {
+            let (snapshot, appended) = history::record_snapshot(&ws, &GuideOptions::default())?;
+            if json {
+                emit_json(&HistoryRecordJson { snapshot, appended })?;
+            } else {
+                let state = if appended {
+                    "recorded snapshot"
+                } else {
+                    "snapshot unchanged (deduplicated)"
+                };
+                println!(
+                    "{state}: {}/100 ({}), trust {}/100, {} asset(s), {} token(s), {} blocked guardrail(s)",
+                    snapshot.health_score,
+                    snapshot.grade,
+                    snapshot.trust_score,
+                    snapshot.active_assets,
+                    snapshot.total_tokens,
+                    snapshot.blocked_guardrails
+                );
+            }
+            Ok(())
+        }
+        None => {
+            let snapshots = history::list_history(&ws, args.limit);
+            if json {
+                emit_json(&snapshots)?;
+            } else if snapshots.is_empty() {
+                println!(
+                    "no health history recorded yet — run `perac history record` or `perac guide --record`"
+                );
+            } else {
+                for snap in &snapshots {
+                    let acc = format_accuracy_pct(snap.routing_accuracy);
+                    println!(
+                        "  {}  {:>3}/100 ({})  trust {:>3}  route {:>5}  {:>4} tok  blocked {}",
+                        snap.ts,
+                        snap.health_score,
+                        snap.grade,
+                        snap.trust_score,
+                        acc,
+                        snap.total_tokens,
+                        snap.blocked_guardrails
+                    );
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn run_report(explicit_ws: Option<&Path>, json: bool, args: ReportArgs) -> Result<(), CliError> {
+    let effective = if json {
+        ReportFormat::Json
+    } else {
+        args.format.into()
+    };
+    let ws = open_workspace(explicit_ws)?;
+    let report = report::build_report(&ws, &GuideOptions::default())?;
+
+    let rendered = match effective {
+        ReportFormat::Markdown => report::render_markdown(&report),
+        ReportFormat::Svg => report::render_svg_badge(&report),
+        ReportFormat::Json => serde_json::to_string_pretty(&report).map_err(PeracError::from)?,
+    };
+
+    if let Some(out_path) = args.out {
+        write_output_file(&out_path, &rendered)?;
+        if json {
+            emit_json(&report)?;
+        } else {
+            let fmt_name = match effective {
+                ReportFormat::Markdown => "markdown",
+                ReportFormat::Svg => "svg",
+                ReportFormat::Json => "json",
+            };
+            println!("wrote {fmt_name} report to {}", out_path.display());
+        }
+    } else {
+        println!("{}", rendered.trim_end_matches('\n'));
+    }
     Ok(())
 }

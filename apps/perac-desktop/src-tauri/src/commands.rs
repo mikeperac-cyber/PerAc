@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use perac_core::audit;
+use perac_core::audit::{self, AuditReport};
 use perac_core::budget::{self, Collision, ProfileBudget};
 use perac_core::checks::{self, CheckReport};
 use perac_core::doctor::{self, DoctorOptions, DoctorReport};
@@ -16,13 +16,19 @@ use perac_core::evolve::{
 };
 use perac_core::guide::{self, GuideOptions, GuideReport, TaskGuidance};
 use perac_core::harness::HarnessKind;
+use perac_core::history::{self, HistorySnapshot};
+use perac_core::hooks::{self, HookInstallStatus, TelemetryEvent};
+use perac_core::import::{self, ImportOptions, ImportReport};
+use perac_core::pack::{self, PackExportOptions, PeracPack};
 use perac_core::plugins::{self, PluginBundle};
+use perac_core::project::{self, ProjectSyncReport, StackDetection};
 use perac_core::provider::{self, LlmProvider, OllamaProvider, ProviderKind};
 use perac_core::prune::{self, PruneCard};
+use perac_core::report::{self, ReportFormat};
 use perac_core::route::{self, RouteCase, RouteReport};
 use perac_core::scaffold::{self, ScaffoldOptions, ScaffoldResult};
 use perac_core::starter;
-use perac_core::sync::{self, SyncOptions, SyncReport};
+use perac_core::sync::{self, SyncMode, SyncOptions, SyncReport};
 use perac_core::usage::{self, UsageOptions, UsageScan, UsageSource};
 use perac_core::{
     AssetType, BudgetItem, Catalog, IndexRow, IndexTable, Profile, Status, Workspace,
@@ -48,7 +54,7 @@ pub enum WorkspaceStatus {
     },
 }
 
-/// Overview dashboard payload aggregating check findings, harness health, token budgets, and guide score.
+/// Overview dashboard payload aggregating check findings, harness health, token budgets, security audit, guide score, and history.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OverviewDto {
@@ -56,10 +62,13 @@ pub struct OverviewDto {
     pub checks: CheckReport,
     pub doctor: DoctorReport,
     pub total_tokens: usize,
+    pub lazy_tokens: usize,
     pub active_assets: usize,
     pub profile_budgets: Vec<ProfileBudget>,
     pub collisions: Vec<Collision>,
+    pub audit: AuditReport,
     pub guide: GuideReport,
+    pub history: Vec<HistorySnapshot>,
 }
 
 /// Enriched asset entry shown in the Catalogue & Profiles view.
@@ -233,7 +242,23 @@ pub fn save_settings_core(state: &AppState, settings: AppSettings) -> Result<App
     state.update_settings(settings).map_err(map_err)
 }
 
-/// Computes validation, cross-harness health, context budget, and workspace guide score.
+fn is_bundled_starter_path(root: &Path) -> bool {
+    let matches_starter = |path: &Path| -> bool {
+        let mut norm = path.to_string_lossy().replace('\\', "/");
+        if cfg!(windows) {
+            norm.make_ascii_lowercase();
+        }
+        norm == "templates/starter"
+            || norm.ends_with("/templates/starter")
+            || norm.contains("/templates/starter/")
+    };
+    matches_starter(root)
+        || fs::canonicalize(root)
+            .ok()
+            .is_some_and(|canon| matches_starter(&canon))
+}
+
+/// Computes validation, cross-harness health, context budget, security audit, guide score, and history.
 pub fn get_overview_core(state: &AppState) -> Result<OverviewDto, String> {
     let settings = state.settings();
     let ws = Workspace::open(settings.workspace_path).map_err(map_err)?;
@@ -250,6 +275,7 @@ pub fn get_overview_core(state: &AppState) -> Result<OverviewDto, String> {
     let all_items = budget::measure(&ws);
     let active = budget::carried(&all_items);
     let total_tokens = budget::total(&active);
+    let lazy_tokens = budget::lazy_mode_tokens(&active);
     let active_assets = active.len();
     let profile_budgets = budget::by_profile(&ws, &all_items);
     let collisions = budget::collisions(&active, COLLISION_THRESHOLD);
@@ -269,15 +295,25 @@ pub fn get_overview_core(state: &AppState) -> Result<OverviewDto, String> {
         &collisions,
     );
 
+    if !is_bundled_starter_path(ws.root()) {
+        let snapshot = history::build_snapshot_from_overview(&ws, &guide, collisions.len());
+        let _guard = state.begin_mutation();
+        let _ = history::append_if_changed(&ws, &snapshot);
+    }
+    let history = history::list_history(&ws, 30);
+
     Ok(OverviewDto {
         workspace_path: ws.root().to_string_lossy().into_owned(),
         checks,
         doctor,
         total_tokens,
+        lazy_tokens,
         active_assets,
         profile_budgets,
         collisions,
+        audit,
         guide,
+        history,
     })
 }
 
@@ -678,7 +714,18 @@ pub fn sync_harnesses_core(
     profile: Option<String>,
     apply: bool,
 ) -> Result<SyncReport, String> {
-    sync_harnesses_with_bases(state, target, profile, apply, BTreeMap::new())
+    sync_harnesses_with_bases_and_mode(state, target, profile, apply, BTreeMap::new(), None)
+}
+
+/// Plans or applies harness sync with an optional [`SyncMode`] override (`full` or `lazy`).
+pub fn sync_harnesses_with_mode_core(
+    state: &AppState,
+    target: Option<HarnessKind>,
+    profile: Option<String>,
+    apply: bool,
+    mode: Option<SyncMode>,
+) -> Result<SyncReport, String> {
+    sync_harnesses_with_bases_and_mode(state, target, profile, apply, BTreeMap::new(), mode)
 }
 
 /// Testable harness sync entry point allowing isolated `base_overrides`.
@@ -688,6 +735,18 @@ pub fn sync_harnesses_with_bases(
     profile: Option<String>,
     apply: bool,
     base_overrides: BTreeMap<HarnessKind, PathBuf>,
+) -> Result<SyncReport, String> {
+    sync_harnesses_with_bases_and_mode(state, target, profile, apply, base_overrides, None)
+}
+
+/// Testable harness sync entry point allowing isolated `base_overrides` and an optional [`SyncMode`].
+pub fn sync_harnesses_with_bases_and_mode(
+    state: &AppState,
+    target: Option<HarnessKind>,
+    profile: Option<String>,
+    apply: bool,
+    base_overrides: BTreeMap<HarnessKind, PathBuf>,
+    mode: Option<SyncMode>,
 ) -> Result<SyncReport, String> {
     let ws = open_configured_workspace(state)?;
     let _guard = if apply {
@@ -704,6 +763,7 @@ pub fn sync_harnesses_with_bases(
             profile,
             plugin: None,
             mcp_servers: Vec::new(),
+            mode: mode.unwrap_or_default(),
             force: false,
             apply,
             ..Default::default()
@@ -1218,6 +1278,233 @@ pub fn preview_asset_budget_core(
     Ok(AssetBudgetPreviewDto { tokens, collisions })
 }
 
+/// Runs the static zero-LLM security auditor across the configured workspace.
+pub fn run_audit_core(state: &AppState) -> Result<AuditReport, String> {
+    let ws = open_configured_workspace(state)?;
+    audit::scan_workspace(&ws).map_err(map_err)
+}
+
+/// Quarantine-stages and previews an external import without modifying the workspace.
+pub fn preview_import_core(
+    state: &AppState,
+    source: &str,
+    name_override: Option<String>,
+    subpath: Option<String>,
+    git_ref: Option<String>,
+) -> Result<ImportReport, String> {
+    let ws = open_configured_workspace(state)?;
+    import::run_import(
+        &ws,
+        &ImportOptions {
+            source: source.to_string(),
+            name_override,
+            subpath,
+            git_ref,
+            apply: false,
+            allow_risky: false,
+        },
+    )
+    .map_err(map_err)
+}
+
+/// Quarantine-audits and applies an external import into the workspace, guarding mutations cleanly.
+pub fn apply_import_core(
+    state: &AppState,
+    source: &str,
+    name_override: Option<String>,
+    subpath: Option<String>,
+    git_ref: Option<String>,
+    allow_risky: bool,
+) -> Result<ImportReport, String> {
+    let ws = open_configured_workspace(state)?;
+    let _guard = state.begin_mutation();
+    import::run_import(
+        &ws,
+        &ImportOptions {
+            source: source.to_string(),
+            name_override,
+            subpath,
+            git_ref,
+            apply: true,
+            allow_risky,
+        },
+    )
+    .map_err(map_err)
+}
+
+/// Exports a portable SHA-256-verified `.perac-pack.json` bundle to `out_path`.
+pub fn export_pack_core(
+    state: &AppState,
+    out_path: &str,
+    profile: Option<String>,
+    plugin: Option<String>,
+    name: Option<String>,
+    allow_risky: bool,
+) -> Result<PeracPack, String> {
+    let trimmed_out = out_path.trim();
+    if trimmed_out.is_empty() {
+        return Err("outPath cannot be empty".to_string());
+    }
+    let out = Path::new(trimmed_out);
+    if let Ok(meta) = fs::symlink_metadata(out)
+        && (meta.file_type().is_symlink() || !meta.is_file())
+    {
+        return Err(format!(
+            "output path \"{}\" must be a regular file, not a symlink or directory",
+            out.display()
+        ));
+    }
+
+    let ws = open_configured_workspace(state)?;
+    let pack = pack::export_pack(
+        &ws,
+        &PackExportOptions {
+            name,
+            description: None,
+            profile,
+            plugin,
+            allow_risky,
+        },
+    )
+    .map_err(map_err)?;
+
+    let mut rendered = serde_json::to_string_pretty(&pack).map_err(map_err)?;
+    rendered.push('\n');
+    if let Some(parent) = out.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(map_err)?;
+    }
+    let _guard = state.begin_mutation();
+    fs::write(out, rendered.as_bytes()).map_err(map_err)?;
+    Ok(pack)
+}
+
+/// Detects repository tech stacks and recommends matching workspace profiles, plugins, and skills.
+pub fn detect_project_core(state: &AppState, project_dir: &str) -> Result<StackDetection, String> {
+    let trimmed = project_dir.trim();
+    if trimmed.is_empty() {
+        return Err("projectDir cannot be empty".to_string());
+    }
+    let dir = Path::new(trimmed);
+    if !dir.is_dir() {
+        return Err(format!(
+            "project directory \"{}\" does not exist or is not a directory",
+            dir.display()
+        ));
+    }
+    let ws = open_configured_workspace(state)?;
+    Ok(project::detect_stack(dir, &ws))
+}
+
+/// Plans or applies a `perac.toml` project-local overlay sync into `project_dir`.
+pub fn sync_project_core(
+    state: &AppState,
+    project_dir: &str,
+    apply: bool,
+    force: bool,
+) -> Result<ProjectSyncReport, String> {
+    let trimmed = project_dir.trim();
+    if trimmed.is_empty() {
+        return Err("projectDir cannot be empty".to_string());
+    }
+    let ws = open_configured_workspace(state)?;
+    let _guard = if apply {
+        Some(state.begin_mutation())
+    } else {
+        None
+    };
+    project::sync_project(&ws, Path::new(trimmed), apply, force).map_err(map_err)
+}
+
+/// Inspects current PerAc runtime hook installation status across harnesses.
+pub fn get_hooks_status_core(targets: Option<Vec<HarnessKind>>) -> Vec<HookInstallStatus> {
+    get_hooks_status_with_bases(targets, BTreeMap::new())
+}
+
+/// Testable runtime hook inspection entry point allowing isolated `base_overrides`.
+pub fn get_hooks_status_with_bases(
+    targets: Option<Vec<HarnessKind>>,
+    base_overrides: BTreeMap<HarnessKind, PathBuf>,
+) -> Vec<HookInstallStatus> {
+    let selected = targets.unwrap_or_default();
+    hooks::hooks_status(&selected, &base_overrides)
+}
+
+/// Plans or installs PerAc runtime hooks into supported harness `settings.json` configs.
+pub fn install_hooks_core(
+    state: &AppState,
+    targets: Option<Vec<HarnessKind>>,
+    apply: bool,
+) -> Result<Vec<HookInstallStatus>, String> {
+    install_hooks_with_bases(state, targets, apply, BTreeMap::new())
+}
+
+/// Testable runtime hook installer entry point allowing isolated `base_overrides`.
+pub fn install_hooks_with_bases(
+    state: &AppState,
+    targets: Option<Vec<HarnessKind>>,
+    apply: bool,
+    base_overrides: BTreeMap<HarnessKind, PathBuf>,
+) -> Result<Vec<HookInstallStatus>, String> {
+    let ws = open_configured_workspace(state)?;
+    let selected = targets.unwrap_or_default();
+    let _guard = if apply {
+        Some(state.begin_mutation())
+    } else {
+        None
+    };
+    hooks::install_hooks(&ws, &selected, &base_overrides, apply).map_err(map_err)
+}
+
+/// Reads recorded health, security, and routing trend snapshots from `.perac-history/snapshots.jsonl`.
+pub fn list_history_core(
+    state: &AppState,
+    limit: Option<usize>,
+) -> Result<Vec<HistorySnapshot>, String> {
+    let effective_limit = limit.unwrap_or(30);
+    if effective_limit == 0 {
+        return Err("limit must be greater than 0".to_string());
+    }
+    let ws = open_configured_workspace(state)?;
+    Ok(history::list_history(&ws, effective_limit))
+}
+
+/// Reads recent runtime guardrail and post-tool telemetry events from `.perac-telemetry/events.jsonl`.
+pub fn list_telemetry_events_core(
+    state: &AppState,
+    limit: Option<usize>,
+) -> Result<Vec<TelemetryEvent>, String> {
+    let effective_limit = limit.unwrap_or(50);
+    if effective_limit == 0 {
+        return Err("limit must be greater than 0".to_string());
+    }
+    let ws = open_configured_workspace(state)?;
+    Ok(hooks::read_telemetry(&ws, effective_limit))
+}
+
+/// Generates a portable workspace report in SVG badge, Markdown, or pretty JSON format.
+pub fn generate_report_core(state: &AppState, format: ReportFormat) -> Result<String, String> {
+    let settings = state.settings();
+    let ws = Workspace::open(settings.workspace_path).map_err(map_err)?;
+    let report = report::build_report(
+        &ws,
+        &GuideOptions {
+            budget_limit: settings.budget_limit,
+            stale_days: settings.stale_days,
+            include_usage: false,
+            ..Default::default()
+        },
+    )
+    .map_err(map_err)?;
+
+    match format {
+        ReportFormat::Markdown => Ok(report::render_markdown(&report)),
+        ReportFormat::Svg => Ok(report::render_svg_badge(&report)),
+        ReportFormat::Json => serde_json::to_string_pretty(&report).map_err(map_err),
+    }
+}
+
 async fn run_blocking<T, F>(task: F) -> Result<T, String>
 where
     T: Send + 'static,
@@ -1349,9 +1636,10 @@ pub async fn sync_harnesses(
     target: Option<HarnessKind>,
     profile: Option<String>,
     apply: bool,
+    mode: Option<SyncMode>,
 ) -> Result<SyncReport, String> {
     let owned = state.inner().clone();
-    run_blocking(move || sync_harnesses_core(&owned, target, profile, apply)).await
+    run_blocking(move || sync_harnesses_with_mode_core(&owned, target, profile, apply, mode)).await
 }
 
 #[tauri::command]
@@ -1581,4 +1869,124 @@ pub async fn list_provider_models(
 ) -> Result<Vec<String>, String> {
     let owned = state.inner().clone();
     run_blocking(move || list_provider_models_core(&owned, provider, api_url)).await
+}
+
+#[tauri::command]
+pub async fn run_audit(state: tauri::State<'_, AppState>) -> Result<AuditReport, String> {
+    let owned = state.inner().clone();
+    run_blocking(move || run_audit_core(&owned)).await
+}
+
+#[tauri::command]
+pub async fn preview_import(
+    state: tauri::State<'_, AppState>,
+    source: String,
+    name_override: Option<String>,
+    subpath: Option<String>,
+    git_ref: Option<String>,
+) -> Result<ImportReport, String> {
+    let owned = state.inner().clone();
+    run_blocking(move || preview_import_core(&owned, &source, name_override, subpath, git_ref))
+        .await
+}
+
+#[tauri::command]
+pub async fn apply_import(
+    state: tauri::State<'_, AppState>,
+    source: String,
+    name_override: Option<String>,
+    subpath: Option<String>,
+    git_ref: Option<String>,
+    allow_risky: bool,
+) -> Result<ImportReport, String> {
+    let owned = state.inner().clone();
+    run_blocking(move || {
+        apply_import_core(
+            &owned,
+            &source,
+            name_override,
+            subpath,
+            git_ref,
+            allow_risky,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn export_pack(
+    state: tauri::State<'_, AppState>,
+    out_path: String,
+    profile: Option<String>,
+    plugin: Option<String>,
+    name: Option<String>,
+    allow_risky: bool,
+) -> Result<PeracPack, String> {
+    let owned = state.inner().clone();
+    run_blocking(move || export_pack_core(&owned, &out_path, profile, plugin, name, allow_risky))
+        .await
+}
+
+#[tauri::command]
+pub async fn detect_project(
+    state: tauri::State<'_, AppState>,
+    project_dir: String,
+) -> Result<StackDetection, String> {
+    let owned = state.inner().clone();
+    run_blocking(move || detect_project_core(&owned, &project_dir)).await
+}
+
+#[tauri::command]
+pub async fn sync_project(
+    state: tauri::State<'_, AppState>,
+    project_dir: String,
+    apply: bool,
+    force: bool,
+) -> Result<ProjectSyncReport, String> {
+    let owned = state.inner().clone();
+    run_blocking(move || sync_project_core(&owned, &project_dir, apply, force)).await
+}
+
+#[tauri::command]
+pub async fn get_hooks_status(
+    targets: Option<Vec<HarnessKind>>,
+) -> Result<Vec<HookInstallStatus>, String> {
+    run_blocking(move || Ok(get_hooks_status_core(targets))).await
+}
+
+#[tauri::command]
+pub async fn install_hooks(
+    state: tauri::State<'_, AppState>,
+    targets: Option<Vec<HarnessKind>>,
+    apply: bool,
+) -> Result<Vec<HookInstallStatus>, String> {
+    let owned = state.inner().clone();
+    run_blocking(move || install_hooks_core(&owned, targets, apply)).await
+}
+
+#[tauri::command]
+pub async fn list_history(
+    state: tauri::State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<HistorySnapshot>, String> {
+    let owned = state.inner().clone();
+    run_blocking(move || list_history_core(&owned, limit)).await
+}
+
+#[tauri::command]
+pub async fn list_telemetry_events(
+    state: tauri::State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<TelemetryEvent>, String> {
+    let owned = state.inner().clone();
+    run_blocking(move || list_telemetry_events_core(&owned, limit)).await
+}
+
+#[tauri::command]
+pub async fn generate_report(
+    state: tauri::State<'_, AppState>,
+    format: ReportFormat,
+) -> Result<String, String> {
+    let owned = state.inner().clone();
+    run_blocking(move || generate_report_core(&owned, format)).await
 }

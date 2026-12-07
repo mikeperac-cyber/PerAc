@@ -64,6 +64,17 @@ pub fn run() {
             commands::create_asset,
             commands::preview_asset_budget,
             commands::list_provider_models,
+            commands::run_audit,
+            commands::preview_import,
+            commands::apply_import,
+            commands::export_pack,
+            commands::detect_project,
+            commands::sync_project,
+            commands::get_hooks_status,
+            commands::install_hooks,
+            commands::list_history,
+            commands::list_telemetry_events,
+            commands::generate_report,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PerAc desktop application");

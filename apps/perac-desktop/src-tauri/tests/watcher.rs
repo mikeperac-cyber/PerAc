@@ -10,8 +10,8 @@ use perac_core::starter;
 use perac_core::sync::{self, SyncOptions};
 use perac_desktop::state::{AppSettings, AppState};
 use perac_desktop::watcher::{
-    HEALTH_UPDATED_EVENT, HealthLevel, HealthSnapshot, NotificationGate, compute_health_snapshot,
-    evaluate_notification_step, is_relevant_path,
+    HEALTH_UPDATED_EVENT, HealthLevel, HealthSnapshot, NotificationGate, collect_watch_roots_with,
+    compute_health_snapshot, evaluate_notification_step, is_relevant_path,
 };
 
 #[test]
@@ -298,4 +298,56 @@ fn is_relevant_path_ignores_ancestor_target_dir_and_filters_perac_evolution() {
     if cfg!(windows) {
         assert!(is_relevant_path(&verbatim_skill, &roots));
     }
+}
+
+#[test]
+fn collect_watch_roots_includes_existing_eight_harness_roots_and_telemetry_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws_root = dir.path().join("ws");
+    fs::create_dir_all(&ws_root).unwrap();
+
+    // Create only 3 of the 8 harness roots (including new v4 harnesses).
+    let claude_root = dir.path().join(".claude");
+    let opencode_root = dir.path().join(".config/opencode");
+    let copilot_root = dir.path().join(".copilot");
+    let absent_windsurf = dir.path().join(".codeium/windsurf");
+    let absent_cline = dir.path().join(".cline");
+    fs::create_dir_all(&claude_root).unwrap();
+    fs::create_dir_all(&opencode_root).unwrap();
+    fs::create_dir_all(&copilot_root).unwrap();
+
+    let candidates = vec![
+        claude_root.clone(),
+        dir.path().join(".codex"),
+        dir.path().join(".cursor"),
+        dir.path().join(".gemini"),
+        opencode_root.clone(),
+        absent_windsurf.clone(),
+        absent_cline.clone(),
+        copilot_root.clone(),
+    ];
+
+    // Before `.perac-telemetry` exists, only ws_root + existing harness roots are returned.
+    let initial = collect_watch_roots_with(&ws_root, candidates.clone());
+    assert!(initial.contains(&ws_root));
+    assert!(initial.contains(&claude_root));
+    assert!(initial.contains(&opencode_root));
+    assert!(initial.contains(&copilot_root));
+    assert!(!initial.contains(&absent_windsurf));
+    assert!(!initial.contains(&absent_cline));
+    assert!(!initial.contains(&ws_root.join(".perac-telemetry")));
+
+    // Once `.perac-telemetry` exists, it is included and events.jsonl triggers is_relevant_path.
+    let telemetry_dir = ws_root.join(".perac-telemetry");
+    fs::create_dir_all(&telemetry_dir).unwrap();
+    let with_telemetry = collect_watch_roots_with(&ws_root, candidates);
+    assert!(with_telemetry.contains(&telemetry_dir));
+    assert!(is_relevant_path(
+        &telemetry_dir.join("events.jsonl"),
+        &with_telemetry
+    ));
+    assert!(!is_relevant_path(
+        &ws_root.join(".perac-history/snapshots.jsonl"),
+        &with_telemetry
+    ));
 }
