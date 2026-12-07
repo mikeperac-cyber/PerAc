@@ -24,7 +24,8 @@ pub use catalog::{Asset, AssetType, Catalog};
 pub use checks::{CheckReport, Finding, Severity};
 pub use doctor::{DoctorOptions, DoctorReport, HarnessHealth, RepairItem};
 pub use evals::{
-    CriterionGrade, EvalRunOptions, EvalRunResult, EvalTask, EvalTaskSet, EvalVerdict, JudgeVerdict,
+    CriterionGrade, EvalResultSummary, EvalRunOptions, EvalRunResult, EvalTask, EvalTaskSet,
+    EvalVerdict, JudgeVerdict,
 };
 pub use harness::{
     HarnessAdapter, HarnessKind, McpCheckState, McpRegistrationStatus, McpServerSpec,

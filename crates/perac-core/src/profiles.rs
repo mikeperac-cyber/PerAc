@@ -1,8 +1,12 @@
 use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{AssetType, Catalog, PeracError, Workspace};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Named subset of workspace assets loaded from `profiles/<name>.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,11 +54,7 @@ impl Profile {
 
     /// Loads and deserializes `profiles/<name>.json`.
     pub fn load(ws: &Workspace, name: &str) -> Result<Profile, PeracError> {
-        if name.is_empty() || name.contains('/') || name.contains('\\') {
-            return Err(PeracError::Profile(format!(
-                "invalid profile name \"{name}\""
-            )));
-        }
+        validate_profile_name(name)?;
         let path = ws.confine(&format!("profiles/{name}.json"))?;
         if !path.is_file() {
             let all = Self::available(ws);
@@ -72,6 +72,28 @@ impl Profile {
             PeracError::Profile(format!("profiles/{name}.json is not valid JSON ({err})"))
         })?;
         Ok(profile)
+    }
+
+    /// Serializes and atomically writes `profiles/<name>.json` inside the workspace.
+    pub fn save(&self, ws: &Workspace, name: &str) -> Result<PathBuf, PeracError> {
+        validate_profile_name(name)?;
+        let dir = ws.confine("profiles")?;
+        fs::create_dir_all(&dir)?;
+
+        let target_abs = ws.confine(&format!("profiles/{name}.json"))?;
+        let mut rendered = serde_json::to_string_pretty(self)?;
+        rendered.push('\n');
+
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_rel = format!("profiles/.{name}.{}.{seq}.tmp", std::process::id());
+        let tmp_abs = ws.confine(&tmp_rel)?;
+
+        fs::write(&tmp_abs, rendered)?;
+        if let Err(err) = fs::rename(&tmp_abs, &target_abs) {
+            let _ = fs::remove_file(&tmp_abs);
+            return Err(PeracError::Io(err));
+        }
+        Ok(target_abs)
     }
 
     /// Returns the asset names selected by this profile for the given asset type.
@@ -113,4 +135,19 @@ impl Profile {
         }
         problems
     }
+}
+
+fn validate_profile_name(name: &str) -> Result<(), PeracError> {
+    if name.is_empty()
+        || name.starts_with('.')
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || name.contains('\0')
+    {
+        return Err(PeracError::Profile(format!(
+            "invalid profile name \"{name}\""
+        )));
+    }
+    Ok(())
 }

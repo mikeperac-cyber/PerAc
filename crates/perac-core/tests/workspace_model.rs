@@ -694,3 +694,39 @@ fn workspace_rel_strips_nonexistent_and_windows_case_mismatched_paths() {
         assert!(!rel.contains(':'));
     }
 }
+
+#[test]
+fn profile_save_validates_names_and_roundtrips_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::open(dir.path().to_path_buf()).unwrap();
+
+    let profile = Profile {
+        description: Some("Build workflow skills".to_string()),
+        skills: vec!["code-review".to_string(), "simplify".to_string()],
+        agents: vec!["asset-auditor".to_string()],
+        mcp: vec![],
+    };
+
+    assert!(profile.save(&ws, "").is_err());
+    assert!(profile.save(&ws, "../escape").is_err());
+    assert!(profile.save(&ws, ".hidden").is_err());
+    assert!(profile.save(&ws, "nested/name").is_err());
+
+    let saved_path = profile
+        .save(&ws, "build")
+        .expect("Profile::save should succeed");
+    assert_eq!(saved_path, ws.confine("profiles/build.json").unwrap());
+    assert!(saved_path.is_file());
+
+    let loaded = Profile::load(&ws, "build").expect("saved profile should load");
+    assert_eq!(loaded, profile);
+
+    let updated = Profile {
+        skills: vec!["code-review".to_string()],
+        ..loaded
+    };
+    updated
+        .save(&ws, "build")
+        .expect("overwriting existing profile should succeed");
+    assert_eq!(Profile::load(&ws, "build").unwrap(), updated);
+}

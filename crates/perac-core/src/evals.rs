@@ -111,6 +111,20 @@ pub struct EvalRunResult {
     pub result_file: String,
 }
 
+/// Summary metadata parsed from an eval result file under `evals/results/*.md`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvalResultSummary {
+    pub file: String,
+    pub task: String,
+    pub asset: String,
+    pub recorded: String,
+    pub model: String,
+    pub harness: String,
+    pub judge: Option<String>,
+    pub verdict: Option<EvalVerdict>,
+    pub human_override: bool,
+}
+
 /// Loads and validates all eval tasks under `evals/tasks/*.md`.
 pub fn load_tasks(ws: &Workspace) -> EvalTaskSet {
     let mut tasks = Vec::new();
@@ -214,6 +228,88 @@ pub fn load_tasks(ws: &Workspace) -> EvalTaskSet {
     }
 
     EvalTaskSet { tasks, problems }
+}
+
+/// Lists and parses metadata summaries for recorded results under `evals/results/*.md`.
+pub fn list_results(ws: &Workspace) -> Vec<EvalResultSummary> {
+    let Ok(dir) = ws.confine("evals/results") else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+
+    let mut file_names = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str.starts_with('_') || name_str.starts_with('.') || name_str == "README.md" {
+            continue;
+        }
+        if name_str.ends_with(".md") {
+            file_names.push(name_str.to_string());
+        }
+    }
+    file_names.sort();
+
+    let mut summaries = Vec::new();
+    for file_name in file_names {
+        let rel = format!("evals/results/{file_name}");
+        let Ok(full) = ws.confine(&rel) else {
+            continue;
+        };
+        if !full.is_file() {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&full) else {
+            continue;
+        };
+
+        let stem = file_name.strip_suffix(".md").unwrap_or(&file_name);
+        let dated = split_dated_stem(stem);
+        let fm = parse_frontmatter(&text);
+        let fm_field = |key: &str| -> Option<String> {
+            fm.as_ref()
+                .and_then(|m| m.get(key))
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+
+        let task = fm_field("task").unwrap_or_else(|| {
+            dated
+                .map(|(t, _)| t.to_string())
+                .unwrap_or_else(|| stem.to_string())
+        });
+        let recorded = fm_field("recorded")
+            .unwrap_or_else(|| dated.map(|(_, d)| d.to_string()).unwrap_or_default());
+        let asset = fm_field("asset").unwrap_or_default();
+        let model = fm_field("model").unwrap_or_default();
+        let harness = fm_field("harness").unwrap_or_default();
+        let judge = fm_field("judge");
+        let verdict = fm_field("verdict")
+            .and_then(|v| v.parse::<EvalVerdict>().ok())
+            .or_else(|| parse_verdict_section(&text));
+        let human_override = fm_field("human_override")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+            || !extract_markdown_section(&text, "Human override").is_empty();
+
+        summaries.push(EvalResultSummary {
+            file: rel,
+            task,
+            asset,
+            recorded,
+            model,
+            harness,
+            judge,
+            verdict,
+            human_override,
+        });
+    }
+
+    summaries
 }
 
 /// Runs baseline and with-asset generations, grades both via LLM judge, and writes a result file atomically.
@@ -374,6 +470,42 @@ fn parse_asset_ref(asset: &str) -> Option<(AssetType, &str)> {
         "agents" => Some((AssetType::Agent, name)),
         _ => None,
     }
+}
+
+fn split_dated_stem(stem: &str) -> Option<(&str, &str)> {
+    if stem.len() <= 11 {
+        return None;
+    }
+    let split_idx = stem.len() - 11;
+    let suffix = stem.get(split_idx..)?;
+    let bytes = suffix.as_bytes();
+    let is_dated = bytes[0] == b'-'
+        && bytes[1..5].iter().all(u8::is_ascii_digit)
+        && bytes[5] == b'-'
+        && bytes[6..8].iter().all(u8::is_ascii_digit)
+        && bytes[8] == b'-'
+        && bytes[9..11].iter().all(u8::is_ascii_digit);
+    if is_dated {
+        Some((&stem[..split_idx], &stem[split_idx + 1..]))
+    } else {
+        None
+    }
+}
+
+fn parse_verdict_section(text: &str) -> Option<EvalVerdict> {
+    let section = extract_markdown_section(text, "Verdict");
+    for line in section.lines() {
+        let trimmed = line.trim();
+        let candidate = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .unwrap_or(trimmed)
+            .trim();
+        if let Ok(verdict) = candidate.parse::<EvalVerdict>() {
+            return Some(verdict);
+        }
+    }
+    None
 }
 
 fn extract_markdown_section(text: &str, heading: &str) -> String {

@@ -688,3 +688,52 @@ fn eval_judge_accepts_null_summary_and_note() {
     assert_eq!(run.judge.criteria[0].note, "");
     assert!(checks::run(&ws).ok);
 }
+
+#[test]
+fn eval_list_results_parses_frontmatter_and_section_verdicts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("evals/results")).unwrap();
+
+    fs::write(
+        root.join("evals/results/README.md"),
+        "# Results\n\nIgnored.\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("evals/results/_template.md"),
+        "---\ntask: ignored\n---\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("evals/results/legacy-2026-12-03.md"),
+        "---\ntask: librarian-find\nasset: skills/librarian\nrecorded: 2026-12-03\nmodel: gpt-6-luna\nharness: codex\n---\n\n# librarian-find\n\n## Verdict\n\n- keep\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("evals/results/judge-2026-12-07.md"),
+        "---\ntask: code-review-guard\nasset: skills/code-review\nrecorded: 2026-12-07\nmodel: qwen2.5:7b\nharness: ollama\njudge: llama3.2\nverdict: narrow\nhuman_override: true\n---\n\n# code-review-guard\n",
+    )
+    .unwrap();
+
+    let ws = Workspace::open(root.to_path_buf()).unwrap();
+    let summaries = evals::list_results(&ws);
+    assert_eq!(summaries.len(), 2);
+
+    assert_eq!(summaries[0].file, "evals/results/judge-2026-12-07.md");
+    assert_eq!(summaries[0].task, "code-review-guard");
+    assert_eq!(summaries[0].asset, "skills/code-review");
+    assert_eq!(summaries[0].recorded, "2026-12-07");
+    assert_eq!(summaries[0].model, "qwen2.5:7b");
+    assert_eq!(summaries[0].harness, "ollama");
+    assert_eq!(summaries[0].judge.as_deref(), Some("llama3.2"));
+    assert_eq!(summaries[0].verdict, Some(EvalVerdict::Narrow));
+    assert!(summaries[0].human_override);
+
+    assert_eq!(summaries[1].file, "evals/results/legacy-2026-12-03.md");
+    assert_eq!(summaries[1].task, "librarian-find");
+    assert_eq!(summaries[1].asset, "skills/librarian");
+    assert_eq!(summaries[1].verdict, Some(EvalVerdict::Keep));
+    assert_eq!(summaries[1].judge, None);
+    assert!(!summaries[1].human_override);
+}

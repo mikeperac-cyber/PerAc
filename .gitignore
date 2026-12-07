@@ -2,6 +2,9 @@
 /target
 node_modules/
 dist/
+apps/perac-desktop/node_modules/
+apps/perac-desktop/dist/
+apps/perac-desktop/src-tauri/gen/schemas/
 *.tsbuildinfo
 
 # local-only config: machine paths, API keys, harness overrides
