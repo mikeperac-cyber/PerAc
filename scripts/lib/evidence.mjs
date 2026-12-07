@@ -8,6 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { root, frontmatter } from "./workspace.mjs";
+import { names, pathOf } from "./catalog.mjs";
 
 export const DIR = path.join(root, "evals", "results");
 
@@ -76,4 +77,26 @@ export function tasksWithoutResults() {
 
 export function resultFile(task, date = new Date().toISOString().slice(0, 10)) {
   return path.join(DIR, `${task}-${date}.md`);
+}
+
+/**
+ * Every skill and agent with how its evidence is met:
+ * { type, name, key, path, state } where state is "result" | "task" | "waiver" | "none".
+ *
+ * A waiver used to be visible only as the absence of a problem, so an asset somebody
+ * decided to leave untested read exactly like one nobody had noticed.
+ */
+export function coverage() {
+  const recorded = assetPaths();
+  const tasked = taskedAssets();
+  return ["skill", "agent"].flatMap((type) =>
+    names(type).map((name) => {
+      const dir = type === "skill" ? "skills" : "agents";
+      const key = `${dir}/${name}`;
+      const entry = type === "skill" ? path.join(root, "skills", name, "SKILL.md") : path.join(root, "agents", `${name}.md`);
+      const waived = String(frontmatter(entry)?.evals ?? "").trim().toLowerCase() === "none";
+      const state = recorded.has(key) ? "result" : tasked.has(key) ? "task" : waived ? "waiver" : "none";
+      return { type, name, key, path: pathOf(type, name), state };
+    }),
+  );
 }
