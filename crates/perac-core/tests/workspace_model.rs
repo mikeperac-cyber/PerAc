@@ -767,3 +767,39 @@ fn profile_save_validates_names_and_roundtrips_json() {
         .expect("overwriting existing profile should succeed");
     assert_eq!(Profile::load(&ws, "build").unwrap(), updated);
 }
+
+#[test]
+fn confine_canonicalizes_ancestor_for_dangling_links_through_aliased_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let real_parent = tmp.path().join("real-parent");
+    let ws_dir = real_parent.join("ws");
+    fs::create_dir_all(ws_dir.join("hooks")).unwrap();
+
+    // Alias parent mimics macOS `/var -> /private/var` and Windows CI `RUNNER~1 -> runneradmin`.
+    let alias_parent = tmp.path().join("alias-parent");
+    assert!(link_dir_for_test(&real_parent, &alias_parent));
+
+    let ws = Workspace::open(alias_parent.join("ws")).unwrap();
+
+    // 1. Dangling link pointing inside workspace through the uncanonicalized alias path stays confined.
+    let inside_target = alias_parent.join("ws").join("inside-gone");
+    fs::create_dir_all(&inside_target).unwrap();
+    let inside_link = ws_dir.join("hooks/pre-commit");
+    assert!(link_dir_for_test(&inside_target, &inside_link));
+    fs::remove_dir(&inside_target).unwrap();
+    assert!(
+        ws.confine("hooks/pre-commit").is_ok(),
+        "dangling link targeting an internal path via an aliased parent should stay confined"
+    );
+
+    // 2. Dangling link pointing outside workspace through the aliased parent must still be rejected.
+    let outside_target = alias_parent.join("outside-gone");
+    fs::create_dir_all(&outside_target).unwrap();
+    let outside_link = ws_dir.join("hooks/escape");
+    assert!(link_dir_for_test(&outside_target, &outside_link));
+    fs::remove_dir(&outside_target).unwrap();
+    assert!(
+        ws.confine("hooks/escape").is_err(),
+        "dangling link targeting outside workspace via an aliased parent must be rejected"
+    );
+}
