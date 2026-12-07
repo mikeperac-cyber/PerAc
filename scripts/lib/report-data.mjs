@@ -42,19 +42,21 @@ export function mentions({ days = 0, source = "all", roots = null } = {}) {
 }
 
 /**
- * snapshot({ usage = false, mentioned = null, links = null } = {}) →
- * { stats, findings, pipeline, evals, coverage, catalogue, budget, stale, links }
+ * snapshot({ usage = false, mentioned = null, links = null, now = Date.now() } = {}) →
+ * { stats, findings, pipeline, evals, coverage, evidenceStale, catalogue, budget, stale, links }
  *
  * `mentions` is passed through when it already exists; `usage: true` scans for it.
  * `links` is the `link-health.health()` result, or null when the page should not read the
  * machine. `stale` is only meaningful next to a usage map, so it is null without one.
+ * `now` is the clock both windows read, so a test can age the snapshot instead of the
+ * calendar and the two panels cannot disagree about where the window ends.
  */
-export function snapshot({ usage = false, mentioned = null, links = null } = {}) {
+export function snapshot({ usage = false, mentioned = null, links = null, now = Date.now() } = {}) {
   const assets = catalog.assets();
   const checked = review();
   const rows = index.rows();
   const results = evidence.results();
-  const coverage = evidence.coverage();
+  const coverage = evidence.coverage({ now });
   const looked = mentioned ?? (usage ? mentions() : null);
   const measured = budget.measure();
   const carried = budget.carried(measured);
@@ -72,7 +74,7 @@ export function snapshot({ usage = false, mentioned = null, links = null } = {})
     };
   });
 
-  const cutoff = Date.now() - STALE_DAYS * 86_400_000;
+  const cutoff = now - STALE_DAYS * 86_400_000;
   const stale = looked
     ? {
         days: STALE_DAYS,
@@ -141,7 +143,7 @@ export function snapshot({ usage = false, mentioned = null, links = null } = {})
 const count = (value) => (Array.isArray(value) ? value.length : Number(value) || 0);
 
 // A snapshot carries each finding once, with its rule; the plain arrays are `check --json`.
-const messages = (snapshot) => (snapshot?.findings?.details ?? []).map((item) => item.message);
+const messages = (data) => (data?.findings?.details ?? []).map((item) => item.message);
 
 const coverageOf = (snapshot) => {
   const counts = { result: 0, task: 0, waiver: 0, none: 0 };

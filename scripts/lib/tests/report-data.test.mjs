@@ -61,6 +61,21 @@ test("the snapshot names stale evidence and the window it expired on", () => {
   }
 });
 
+test("an expired result is named in the snapshot and stops counting as coverage", () => {
+  const data = snapshot({ now: Date.parse("2030-01-01T00:00:00Z") });
+  const librarian = data.coverage.find((item) => item.path === "skills/librarian");
+  assert.equal(librarian?.state, "task", "the task takes over from the expired result");
+  assert.equal(librarian?.stale, true);
+  assert.deepEqual(
+    data.evidenceStale.rows.find((row) => row.path === "skills/librarian"),
+    { path: "skills/librarian", last: "2026-12-03" },
+  );
+  assert.equal(data.evidenceStale.days, evidence.STALE_DAYS);
+  for (const row of data.evidenceStale.rows) {
+    assert.notEqual(data.coverage.find((item) => item.path === row.path)?.state, "result");
+  }
+});
+
 test("the context budget prices the descriptions the harness carries", () => {
   const data = snapshot();
   assert.ok(data.budget.assets > 0);

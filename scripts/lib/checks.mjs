@@ -340,7 +340,8 @@ function evalCoverage() {
   // An asset needs a way to prove it helps: a result, a task, or a written waiver.
   // The fifteen without a task were invisible: nothing failed, so nothing was decided.
   // evidence.coverage() is the same classification the report draws, so a waiver the
-  // page counts is a waiver that silences this rule.
+  // page counts is a waiver that silences this rule, and a result past the evidence
+  // window stops counting here the same day the report names it stale.
   for (const item of evidence.coverage()) {
     if (item.state !== "none") continue;
     ctx.problems.push(

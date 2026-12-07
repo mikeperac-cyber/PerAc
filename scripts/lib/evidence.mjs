@@ -8,7 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { root, frontmatter } from "./workspace.mjs";
-import { names, pathOf } from "./catalog.mjs";
+import { TYPES, names, pathOf } from "./catalog.mjs";
 
 export const DIR = path.join(root, "evals", "results");
 
@@ -107,12 +107,10 @@ export function coverage({ days = STALE_DAYS, now = Date.now() } = {}) {
   const cutoff = days > 0 ? now - days * 86_400_000 : 0;
   return ["skill", "agent"].flatMap((type) =>
     names(type).map((name) => {
-      const dir = type === "skill" ? "skills" : "agents";
-      const key = `${dir}/${name}`;
-      const entry = type === "skill" ? path.join(root, "skills", name, "SKILL.md") : path.join(root, "agents", `${name}.md`);
+      const key = `${TYPES[type].dir}/${name}`;
       const last = latest.get(key) ?? null;
       const fresh = last !== null && (cutoff === 0 || last.time >= cutoff);
-      const waived = String(frontmatter(entry)?.evals ?? "").trim().toLowerCase() === "none";
+      const waived = String(frontmatter(path.join(root, TYPES[type].entry(name)))?.evals ?? "").trim().toLowerCase() === "none";
       const state = fresh ? "result" : tasked.has(key) ? "task" : waived ? "waiver" : "none";
       return { path: pathOf(type, name), state, lastResult: last ? last.date : null, stale: last !== null && !fresh };
     }),

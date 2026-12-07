@@ -1,6 +1,14 @@
 {
-  "description": "Web app work: repo discovery plus the review-oriented agents.",
-  "skills": ["librarian"],
+  "description": "Web app work: repo discovery, UI design, implementation planning, and review.",
+  "skills": [
+    "librarian",
+    "ui-design",
+    "implementation-plan",
+    "code-review",
+    "release-notes"
+  ],
   "agents": [],
-  "mcp": []
+  "mcp": [
+    "perac"
+  ]
 }

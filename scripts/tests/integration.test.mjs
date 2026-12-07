@@ -106,7 +106,13 @@ test("a profile links only what it lists", () => {
   try {
     const linked = run("scripts/link.mjs", "--profile", "web", "--dest", dest, "--apply");
     assert.equal(linked.status, 0, linked.stderr);
-    assert.deepEqual(fs.readdirSync(path.join(dest, "skills")), ["librarian"]);
+    assert.deepEqual([...fs.readdirSync(path.join(dest, "skills"))].sort(), [
+      "code-review",
+      "implementation-plan",
+      "librarian",
+      "release-notes",
+      "ui-design",
+    ]);
   } finally {
     fs.rmSync(dest, { recursive: true, force: true });
   }
