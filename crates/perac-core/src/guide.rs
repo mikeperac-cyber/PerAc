@@ -10,7 +10,10 @@ use crate::plugins::{self, normalize_and_validate_entry};
 use crate::prune::{self, PruneCard, PruneVerdict};
 use crate::route;
 use crate::usage::{self, UsageOptions, UsageSource};
-use crate::{AssetType, BudgetItem, Catalog, IndexTable, PeracError, Status, Workspace, text};
+use crate::{
+    AssetType, BudgetItem, Catalog, CheckReport, Collision, DoctorReport, IndexTable, PeracError,
+    Status, Workspace, text,
+};
 
 const DEFAULT_BUDGET_LIMIT: usize = 1500;
 const COLLISION_THRESHOLD: f64 = 0.5;
@@ -135,13 +138,41 @@ pub fn diagnose(ws: &Workspace, opts: &GuideOptions) -> Result<GuideReport, Pera
 
     let all_items = crate::budget::measure(ws);
     let active_items = crate::budget::carried(&all_items);
-    let active_assets = active_items.len();
-    let total_tokens = crate::budget::total(&active_items);
     let collisions = crate::budget::collisions(&active_items, COLLISION_THRESHOLD);
 
+    Ok(diagnose_with_snapshot(
+        ws,
+        opts,
+        &check_report,
+        &doctor_report,
+        &active_items,
+        &collisions,
+    ))
+}
+
+/// Synthesizes a 0–100 Workspace Health Score and prioritized action plan from precomputed
+/// check, doctor, budget, and collision snapshots without re-scanning the workspace.
+pub fn diagnose_with_snapshot(
+    ws: &Workspace,
+    opts: &GuideOptions,
+    check_report: &CheckReport,
+    doctor_report: &DoctorReport,
+    active_items: &[BudgetItem],
+    collisions: &[Collision],
+) -> GuideReport {
+    let active_assets = active_items.len();
+    let total_tokens = crate::budget::total(active_items);
+
     let route_suite = route::load_cases(ws);
-    let route_report =
-        (!route_suite.cases.is_empty()).then(|| route::run_lexical(ws, &route_suite));
+    let route_report = if route_suite.cases.is_empty() {
+        None
+    } else {
+        let candidates = route::candidates_from_budget_items(active_items);
+        Some(route::run_lexical_with_candidates(
+            &route_suite,
+            &candidates,
+        ))
+    };
     let routing_accuracy = route_report.as_ref().map(|r| r.accuracy);
 
     let task_set = evals::load_tasks(ws);
@@ -150,12 +181,12 @@ pub fn diagnose(ws: &Workspace, opts: &GuideOptions) -> Result<GuideReport, Pera
 
     let mut actions = Vec::new();
 
-    let hygiene_pillar = score_hygiene(&check_report, &plugin_bundles, &mut actions);
+    let hygiene_pillar = score_hygiene(check_report, &plugin_bundles, &mut actions);
     let wiring_pillar = score_wiring(&doctor_report.per_harness, &mut actions);
     let budget_routing_pillar = score_budget_and_routing(
         total_tokens,
         opts.budget_limit.unwrap_or(DEFAULT_BUDGET_LIMIT),
-        &collisions,
+        collisions,
         &route_suite,
         route_report.as_ref(),
         active_assets,
@@ -163,7 +194,7 @@ pub fn diagnose(ws: &Workspace, opts: &GuideOptions) -> Result<GuideReport, Pera
     );
     let eval_pillar = score_eval_proof(
         ws,
-        &active_items,
+        active_items,
         &task_set.tasks,
         &task_set.problems,
         &eval_results,
@@ -194,7 +225,7 @@ pub fn diagnose(ws: &Workspace, opts: &GuideOptions) -> Result<GuideReport, Pera
     actions.retain(|a| seen_ids.insert(a.id.clone()));
     actions.truncate(MAX_GUIDED_ACTIONS);
 
-    Ok(GuideReport {
+    GuideReport {
         health_score,
         grade,
         pillars,
@@ -202,7 +233,7 @@ pub fn diagnose(ws: &Workspace, opts: &GuideOptions) -> Result<GuideReport, Pera
         routing_accuracy,
         active_assets,
         total_tokens,
-    })
+    }
 }
 
 /// Recommends active skills/agents, matching plugin bundles, ambiguity warnings, and a
@@ -680,7 +711,6 @@ fn score_eval_proof(
             .iter()
             .any(|r| r.asset == key || r.asset == item.path);
         let has_task = tasks.iter().any(|t| t.asset == key || t.asset == item.path);
-        let is_waived = evals::is_asset_waived(ws, item.asset_type, &item.name);
 
         if has_result {
             backed_count += 1;
@@ -688,7 +718,7 @@ fn score_eval_proof(
         } else if has_task {
             task_only_count += 1;
             weighted_sum += 0.75;
-        } else if is_waived {
+        } else if evals::is_asset_waived(ws, item.asset_type, &item.name) {
             waived_count += 1;
             weighted_sum += 0.75;
         } else {

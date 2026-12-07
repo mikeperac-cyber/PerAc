@@ -421,13 +421,18 @@ pub fn propose(
 
     let route_suite = route::load_cases(ws);
     let mut sim_route_cases = route_suite.cases.clone();
+    let mut sim_route_prompt_tokens: Vec<BTreeSet<String>> = sim_route_cases
+        .iter()
+        .map(|c| text::token_set(&c.prompt))
+        .collect();
     let mut sim_route_candidates = route::active_route_candidates(ws);
 
     let baseline_route = (!sim_route_cases.is_empty()).then(|| {
-        route::score_lexical_candidates(
+        route::score_lexical_candidates_with_tokens(
             "lexical".to_string(),
             &sim_route_candidates,
             &sim_route_cases,
+            &sim_route_prompt_tokens,
         )
     });
     let baseline_accuracy = baseline_route.as_ref().map(|r| r.accuracy);
@@ -441,6 +446,10 @@ pub fn propose(
         &baseline_collision_list,
         baseline_route.as_ref(),
     );
+
+    let mut cur_collisions_list = baseline_collision_list;
+    let mut cur_route_report = baseline_route;
+    let mut sim_dirty = false;
 
     for target in rewrite_candidates {
         if proposals.len() >= max_proposals {
@@ -458,36 +467,38 @@ pub fn propose(
         let asset_name = sim_items[item_idx].name.clone();
         let entry_rel = Catalog::entry_of(asset_type, &asset_name);
 
-        let before_collisions_list = budget::collisions(&sim_items, threshold);
+        if sim_dirty {
+            cur_collisions_list = budget::collisions(&sim_items, threshold);
+            cur_route_report = (!sim_route_cases.is_empty()).then(|| {
+                route::score_lexical_candidates_with_tokens(
+                    "lexical".to_string(),
+                    &sim_route_candidates,
+                    &sim_route_cases,
+                    &sim_route_prompt_tokens,
+                )
+            });
+            sim_dirty = false;
+        }
+
+        let before_collisions_list = &cur_collisions_list;
         let before_collisions = before_collisions_list.len();
-        let before_accuracy = (!sim_route_cases.is_empty()).then(|| {
-            route::score_lexical_candidates(
-                "lexical".to_string(),
-                &sim_route_candidates,
-                &sim_route_cases,
-            )
-            .accuracy
-        });
+        let before_accuracy = cur_route_report.as_ref().map(|r| r.accuracy);
 
         let route_key = route_key_for(asset_type, &asset_name);
-        let active_misses: Vec<String> = if sim_route_cases.is_empty() {
-            Vec::new()
-        } else {
-            let report = route::score_lexical_candidates(
-                "lexical".to_string(),
-                &sim_route_candidates,
-                &sim_route_cases,
-            );
-            report
-                .results
-                .into_iter()
-                .filter(|r| !r.ok && r.expected == route_key)
-                .map(|r| r.prompt)
-                .collect()
-        };
+        let active_misses: Vec<String> = cur_route_report
+            .as_ref()
+            .map(|report| {
+                report
+                    .results
+                    .iter()
+                    .filter(|r| !r.ok && r.expected == route_key)
+                    .map(|r| r.prompt.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
 
         let mut neighbor_paths: BTreeSet<String> = BTreeSet::new();
-        for c in &before_collisions_list {
+        for c in before_collisions_list {
             if c.a == target.asset_path {
                 neighbor_paths.insert(c.b.clone());
             } else if c.b == target.asset_path {
@@ -515,6 +526,10 @@ pub fn propose(
             .collect();
 
         let asset_body = read_asset_body(ws, &entry_rel);
+        let sim_item_tokens: Vec<BTreeSet<String>> = sim_items
+            .iter()
+            .map(|i| text::token_set(&i.description))
+            .collect();
 
         let candidate_result = if let Some((p, m)) = llm {
             let (new_desc, llm_rationale) = request_llm_rewrite(
@@ -530,8 +545,10 @@ pub fn propose(
 
             let eval = evaluate_description_candidate(
                 &sim_items,
+                &sim_item_tokens,
                 &sim_route_candidates,
                 &sim_route_cases,
+                &sim_route_prompt_tokens,
                 &target.asset_path,
                 &route_key,
                 &new_desc,
@@ -558,8 +575,10 @@ pub fn propose(
         } else {
             choose_best_offline_rewrite(
                 &sim_items,
+                &sim_item_tokens,
                 &sim_route_candidates,
                 &sim_route_cases,
+                &sim_route_prompt_tokens,
                 &target.asset_path,
                 &route_key,
                 &asset_name,
@@ -596,6 +615,7 @@ pub fn propose(
             &route_key,
             &after_text,
         );
+        sim_dirty = true;
         rewritten_assets.insert(target.asset_path.clone());
 
         proposals.push(EvolutionProposal {
@@ -616,6 +636,21 @@ pub fn propose(
             verified_improvement: eval.verified_improvement,
         });
     }
+
+    if sim_dirty {
+        cur_collisions_list = budget::collisions(&sim_items, threshold);
+        cur_route_report = (!sim_route_cases.is_empty()).then(|| {
+            route::score_lexical_candidates_with_tokens(
+                "lexical".to_string(),
+                &sim_route_candidates,
+                &sim_route_cases,
+                &sim_route_prompt_tokens,
+            )
+        });
+    }
+
+    let cur_collisions = cur_collisions_list.len();
+    let mut cur_accuracy = cur_route_report.as_ref().map(|r| r.accuracy);
 
     // 2. CreateEvalTask for active skills/agents without any eval task file.
     if proposals.len() < max_proposals {
@@ -658,16 +693,6 @@ pub fn propose(
             } else {
                 synthesize_offline_eval_task(&item.name, &route_key, &item.description, &body)
             };
-
-            let cur_collisions = budget::collisions(&sim_items, threshold).len();
-            let cur_accuracy = (!sim_route_cases.is_empty()).then(|| {
-                route::score_lexical_candidates(
-                    "lexical".to_string(),
-                    &sim_route_candidates,
-                    &sim_route_cases,
-                )
-                .accuracy
-            });
 
             proposals.push(EvolutionProposal {
                 id: format!("eval-{}-{}", item.asset_type.as_str(), item.name),
@@ -718,29 +743,21 @@ pub fn propose(
                 continue;
             };
 
-            let cur_collisions = budget::collisions(&sim_items, threshold).len();
-            let before_acc = (!sim_route_cases.is_empty()).then(|| {
-                route::score_lexical_candidates(
-                    "lexical".to_string(),
-                    &sim_route_candidates,
-                    &sim_route_cases,
-                )
-                .accuracy
-            });
-
+            let before_acc = cur_accuracy;
+            let prompt_tokens = text::token_set(&prompt);
             sim_route_cases.push(RouteCase {
                 file: EVOLVED_ROUTES_FILE.to_string(),
                 prompt: prompt.clone(),
                 expected: route_key.clone(),
             });
-            let after_acc = Some(
-                route::score_lexical_candidates(
-                    "lexical".to_string(),
-                    &sim_route_candidates,
-                    &sim_route_cases,
-                )
-                .accuracy,
+            sim_route_prompt_tokens.push(prompt_tokens);
+            let after_val = route::lexical_accuracy_with_tokens(
+                &sim_route_cases,
+                &sim_route_prompt_tokens,
+                &sim_route_candidates,
             );
+            cur_accuracy = Some(after_val);
+            let after_acc = Some(after_val);
 
             proposals.push(EvolutionProposal {
                 id: format!("route-{}-{}", item.asset_type.as_str(), item.name),
@@ -1538,8 +1555,10 @@ fn extract_non_overlapping_original_terms(
 #[allow(clippy::too_many_arguments)]
 fn evaluate_description_candidate(
     sim_items: &[BudgetItem],
+    sim_item_tokens: &[BTreeSet<String>],
     sim_route_candidates: &[ActiveCandidate],
     sim_route_cases: &[RouteCase],
+    sim_route_prompt_tokens: &[BTreeSet<String>],
     asset_path: &str,
     route_key: &str,
     candidate_desc: &str,
@@ -1547,21 +1566,32 @@ fn evaluate_description_candidate(
     before_collisions: usize,
     before_accuracy: Option<f64>,
 ) -> CandidateEval {
-    let mut trial_items = sim_items.to_vec();
-    for item in &mut trial_items {
-        if item.path == asset_path {
-            item.description = candidate_desc.to_string();
+    let cand_tokens = text::token_set(candidate_desc);
+
+    let mut after_collisions = 0usize;
+    for i in 0..sim_items.len() {
+        let tok_i = if sim_items[i].path == asset_path {
+            &cand_tokens
+        } else {
+            &sim_item_tokens[i]
+        };
+        for j in (i + 1)..sim_items.len() {
+            let tok_j = if sim_items[j].path == asset_path {
+                &cand_tokens
+            } else {
+                &sim_item_tokens[j]
+            };
+            if text::jaccard(tok_i, tok_j) >= threshold {
+                after_collisions += 1;
+            }
         }
     }
 
-    let after_collisions_list = budget::collisions(&trial_items, threshold);
-    let after_collisions = after_collisions_list.len();
-
-    let cand_tokens = text::token_set(candidate_desc);
-    let max_neighbor_sim = trial_items
+    let max_neighbor_sim = sim_items
         .iter()
-        .filter(|i| i.path != asset_path)
-        .map(|i| text::jaccard(&cand_tokens, &text::token_set(&i.description)))
+        .zip(sim_item_tokens.iter())
+        .filter(|(i, _)| i.path != asset_path)
+        .map(|(_, tok)| text::jaccard(&cand_tokens, tok))
         .fold(0.0f64, f64::max);
 
     let after_accuracy = if sim_route_cases.is_empty() {
@@ -1585,10 +1615,11 @@ fn evaluate_description_candidate(
                 });
             }
         }
-        Some(
-            route::score_lexical_candidates("lexical".to_string(), &trial_route, sim_route_cases)
-                .accuracy,
-        )
+        Some(route::lexical_accuracy_with_tokens(
+            sim_route_cases,
+            sim_route_prompt_tokens,
+            &trial_route,
+        ))
     };
 
     let acc_non_regressing = match (before_accuracy, after_accuracy) {
@@ -1616,8 +1647,10 @@ fn evaluate_description_candidate(
 #[allow(clippy::too_many_arguments)]
 fn choose_best_offline_rewrite(
     sim_items: &[BudgetItem],
+    sim_item_tokens: &[BTreeSet<String>],
     sim_route_candidates: &[ActiveCandidate],
     sim_route_cases: &[RouteCase],
+    sim_route_prompt_tokens: &[BTreeSet<String>],
     asset_path: &str,
     route_key: &str,
     asset_name: &str,
@@ -1684,8 +1717,10 @@ fn choose_best_offline_rewrite(
         }
         let eval = evaluate_description_candidate(
             sim_items,
+            sim_item_tokens,
             sim_route_candidates,
             sim_route_cases,
+            sim_route_prompt_tokens,
             asset_path,
             route_key,
             &cand,

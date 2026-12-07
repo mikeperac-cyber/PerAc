@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -132,25 +133,95 @@ pub fn run(ws: &Workspace) -> CheckReport {
     let mut collector = Collector::new();
     let task_files = list_eval_markdown_files(ws, "evals/tasks");
     let result_files = list_eval_markdown_files(ws, "evals/results");
-    let assets = count_assets(ws, task_files.len());
+
+    let skill_names = Catalog::names(ws, AssetType::Skill);
+    let agent_names = Catalog::names(ws, AssetType::Agent);
+    let mcp_names = Catalog::names(ws, AssetType::Mcp);
+    let plugin_names = Catalog::names(ws, AssetType::Plugin);
+    let profile_names = Profile::available(ws);
+
+    let assets = skill_names.len()
+        + agent_names.len()
+        + mcp_names.len()
+        + plugin_names.len()
+        + profile_names.len()
+        + task_files.len();
+
+    let mut existing_assets: HashSet<(AssetType, String)> = HashSet::with_capacity(
+        skill_names.len() + agent_names.len() + mcp_names.len() + plugin_names.len(),
+    );
+    let mut known_paths: HashSet<String> = HashSet::with_capacity(
+        skill_names.len() + agent_names.len() + mcp_names.len() + plugin_names.len(),
+    );
+    for (asset_type, names) in [
+        (AssetType::Skill, &skill_names),
+        (AssetType::Agent, &agent_names),
+        (AssetType::Mcp, &mcp_names),
+        (AssetType::Plugin, &plugin_names),
+    ] {
+        for name in names {
+            known_paths.insert(Catalog::path_of(asset_type, name));
+            if Catalog::exists(ws, asset_type, name) {
+                existing_assets.insert((asset_type, name.clone()));
+            }
+        }
+    }
 
     let table = load_index_table(ws, &mut collector);
     let index_rows: BTreeMap<&str, &IndexRow> =
         table.rows.iter().map(|r| (r.path.as_str(), r)).collect();
 
-    check_skills(ws, &table, &index_rows, &mut collector);
-    check_agents(ws, &table, &index_rows, &mut collector);
-    check_mcp(ws, &table, &index_rows, &mut collector);
-    check_plugins(ws, &table, &index_rows, &mut collector);
-    check_harnesses(ws, &table, &mut collector);
-    check_index_targets(ws, &table, &mut collector);
-    check_profiles(ws, &mut collector);
-    let tasked_assets = check_eval_tasks(ws, &task_files, &mut collector);
-    let result_assets = check_eval_evidence(ws, &task_files, &result_files, &mut collector);
-    check_cross_references(ws, &mut collector);
-    check_statuses(ws, &table, &mut collector);
-    check_eval_coverage(ws, &tasked_assets, &result_assets, &mut collector);
-    check_workspace_hygiene(ws, &mut collector);
+    let mut cached_contents: BTreeMap<String, String> = BTreeMap::new();
+    let mut cached_frontmatter: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+
+    check_skills(
+        ws,
+        &skill_names,
+        &table,
+        &index_rows,
+        &mut cached_contents,
+        &mut cached_frontmatter,
+        &mut collector,
+    );
+    check_agents(
+        ws,
+        &agent_names,
+        &table,
+        &index_rows,
+        &mut cached_contents,
+        &mut cached_frontmatter,
+        &mut collector,
+    );
+    check_mcp(ws, &mcp_names, &table, &index_rows, &mut collector);
+    let parsed_plugins = check_plugins(ws, &plugin_names, &table, &index_rows, &mut collector);
+    check_harnesses(&table, &parsed_plugins, &mut collector);
+    check_index_targets(ws, &table, &known_paths, &mut collector);
+    let loaded_profiles = check_profiles(ws, &profile_names, &existing_assets, &mut collector);
+    let tasked_assets = check_eval_tasks(ws, &task_files, &existing_assets, &mut collector);
+    let result_assets = check_eval_evidence(
+        ws,
+        &task_files,
+        &result_files,
+        &existing_assets,
+        &mut collector,
+    );
+    check_cross_references(
+        &skill_names,
+        &agent_names,
+        &cached_contents,
+        &existing_assets,
+        &mut collector,
+    );
+    check_statuses(&table, &loaded_profiles, &mut collector);
+    check_eval_coverage(
+        &skill_names,
+        &agent_names,
+        &cached_frontmatter,
+        &tasked_assets,
+        &result_assets,
+        &mut collector,
+    );
+    check_workspace_hygiene(ws, &cached_contents, &mut collector);
 
     CheckReport {
         ok: collector.problems.is_empty(),
@@ -162,12 +233,22 @@ pub fn run(ws: &Workspace) -> CheckReport {
     }
 }
 
-fn count_assets(ws: &Workspace, eval_task_count: usize) -> usize {
-    let catalog_count: usize = AssetType::all()
-        .iter()
-        .map(|&t| Catalog::names(ws, t).len())
-        .sum();
-    catalog_count + Profile::available(ws).len() + eval_task_count
+fn asset_exists_fast(
+    ws: &Workspace,
+    existing_assets: &HashSet<(AssetType, String)>,
+    asset_type: AssetType,
+    name: &str,
+) -> bool {
+    if existing_assets.contains(&(asset_type, name.to_string())) {
+        return true;
+    }
+    if name.is_empty() || name.contains('/') || name.contains('\\') {
+        return false;
+    }
+    if name.starts_with('_') || name.starts_with('.') || name == "README" || name == "README.md" {
+        return Catalog::exists(ws, asset_type, name);
+    }
+    false
 }
 
 fn normalize_ws(text: &str) -> String {
@@ -194,13 +275,21 @@ fn load_index_table(ws: &Workspace, collector: &mut Collector) -> IndexTable {
     }
 }
 
-fn check_index_targets(ws: &Workspace, table: &IndexTable, collector: &mut Collector) {
+fn check_index_targets(
+    ws: &Workspace,
+    table: &IndexTable,
+    known_paths: &HashSet<String>,
+    collector: &mut Collector,
+) {
     for row in &table.rows {
         let is_asset_row = row.path.starts_with("skills/")
             || row.path.starts_with("agents/")
             || row.path.starts_with("mcp/")
             || row.path.starts_with("plugins/");
         if !is_asset_row {
+            continue;
+        }
+        if known_paths.contains(&row.path) {
             continue;
         }
         match ws.confine(&row.path) {
@@ -287,16 +376,19 @@ fn check_manifest_description(
 
 fn check_skills(
     ws: &Workspace,
+    skill_names: &[String],
     table: &IndexTable,
     index_rows: &BTreeMap<&str, &IndexRow>,
+    cached_contents: &mut BTreeMap<String, String>,
+    cached_frontmatter: &mut BTreeMap<String, BTreeMap<String, String>>,
     collector: &mut Collector,
 ) {
-    for name in Catalog::names(ws, AssetType::Skill) {
-        let asset_path = Catalog::path_of(AssetType::Skill, &name);
+    for name in skill_names {
+        let asset_path = Catalog::path_of(AssetType::Skill, name);
         if !table.has_path(&asset_path) {
             collector.problem("skills", format!("{asset_path}: missing from INDEX.md"));
         }
-        if !Catalog::is_valid_name(&name) {
+        if !Catalog::is_valid_name(name) {
             collector.problem(
                 "skills",
                 format!(
@@ -305,7 +397,7 @@ fn check_skills(
             );
         }
 
-        let skill_rel = Catalog::entry_of(AssetType::Skill, &name);
+        let skill_rel = Catalog::entry_of(AssetType::Skill, name);
         let Ok(skill_file) = ws.confine(&skill_rel) else {
             collector.problem("skills", format!("{asset_path}: missing SKILL.md"));
             continue;
@@ -321,7 +413,9 @@ fn check_skills(
                 continue;
             }
         };
-        let Some(fm) = parse_frontmatter(&text) else {
+        let fm = parse_frontmatter(&text);
+        cached_contents.insert(skill_rel.clone(), text);
+        let Some(fm) = fm else {
             collector.problem(
                 "skills",
                 format!("{skill_rel}: missing --- frontmatter block"),
@@ -343,21 +437,25 @@ fn check_skills(
             true,
             collector,
         );
+        cached_frontmatter.insert(skill_rel, fm);
     }
 }
 
 fn check_agents(
     ws: &Workspace,
+    agent_names: &[String],
     table: &IndexTable,
     index_rows: &BTreeMap<&str, &IndexRow>,
+    cached_contents: &mut BTreeMap<String, String>,
+    cached_frontmatter: &mut BTreeMap<String, BTreeMap<String, String>>,
     collector: &mut Collector,
 ) {
-    for name in Catalog::names(ws, AssetType::Agent) {
-        let asset_path = Catalog::path_of(AssetType::Agent, &name);
+    for name in agent_names {
+        let asset_path = Catalog::path_of(AssetType::Agent, name);
         if !table.has_path(&asset_path) {
             collector.problem("agents", format!("{asset_path}: missing from INDEX.md"));
         }
-        if !Catalog::is_valid_name(&name) {
+        if !Catalog::is_valid_name(name) {
             collector.problem(
                 "agents",
                 format!(
@@ -377,7 +475,9 @@ fn check_agents(
                 continue;
             }
         };
-        let Some(fm) = parse_frontmatter(&text) else {
+        let fm = parse_frontmatter(&text);
+        cached_contents.insert(asset_path.clone(), text);
+        let Some(fm) = fm else {
             collector.problem(
                 "agents",
                 format!("{asset_path}: missing --- frontmatter block"),
@@ -399,17 +499,19 @@ fn check_agents(
             false,
             collector,
         );
+        cached_frontmatter.insert(asset_path, fm);
     }
 }
 
 fn check_mcp(
     ws: &Workspace,
+    mcp_names: &[String],
     table: &IndexTable,
     index_rows: &BTreeMap<&str, &IndexRow>,
     collector: &mut Collector,
 ) {
-    for name in Catalog::names(ws, AssetType::Mcp) {
-        let asset_path = Catalog::path_of(AssetType::Mcp, &name);
+    for name in mcp_names {
+        let asset_path = Catalog::path_of(AssetType::Mcp, name);
         if !table.has_path(&asset_path) {
             collector.problem("mcp", format!("{asset_path}: missing from INDEX.md"));
         }
@@ -563,17 +665,19 @@ fn validate_mcp_cargo_toml(
 
 fn check_plugins(
     ws: &Workspace,
+    plugin_names: &[String],
     table: &IndexTable,
     index_rows: &BTreeMap<&str, &IndexRow>,
     collector: &mut Collector,
-) {
-    for name in Catalog::names(ws, AssetType::Plugin) {
-        let asset_path = Catalog::path_of(AssetType::Plugin, &name);
+) -> Vec<(String, serde_json::Value)> {
+    let mut parsed_plugins = Vec::new();
+    for name in plugin_names {
+        let asset_path = Catalog::path_of(AssetType::Plugin, name);
         if !table.has_path(&asset_path) {
             collector.problem("plugins", format!("{asset_path}: missing from INDEX.md"));
         }
 
-        let manifest_rel = Catalog::entry_of(AssetType::Plugin, &name);
+        let manifest_rel = Catalog::entry_of(AssetType::Plugin, name);
         let Ok(manifest_path) = ws.confine(&manifest_rel) else {
             collector.problem("plugins", format!("{asset_path}: missing plugin.json"));
             continue;
@@ -658,10 +762,17 @@ fn check_plugins(
                 }
             }
         }
+
+        parsed_plugins.push((manifest_rel, plugin));
     }
+    parsed_plugins
 }
 
-fn check_harnesses(ws: &Workspace, table: &IndexTable, collector: &mut Collector) {
+fn check_harnesses(
+    table: &IndexTable,
+    parsed_plugins: &[(String, serde_json::Value)],
+    collector: &mut Collector,
+) {
     for row in &table.rows {
         validate_harness_tokens(
             &format!("INDEX.md row for {}", row.path),
@@ -670,17 +781,7 @@ fn check_harnesses(ws: &Workspace, table: &IndexTable, collector: &mut Collector
         );
     }
 
-    for name in Catalog::names(ws, AssetType::Plugin) {
-        let manifest_rel = Catalog::entry_of(AssetType::Plugin, &name);
-        let Ok(manifest_path) = ws.confine(&manifest_rel) else {
-            continue;
-        };
-        let Ok(text) = fs::read_to_string(manifest_path) else {
-            continue;
-        };
-        let Ok(plugin) = serde_json::from_str::<serde_json::Value>(&text) else {
-            continue;
-        };
+    for (manifest_rel, plugin) in parsed_plugins {
         let Some(harnesses_val) = plugin.get("harnesses") else {
             continue;
         };
@@ -702,7 +803,7 @@ fn check_harnesses(ws: &Workspace, table: &IndexTable, collector: &mut Collector
                 );
                 continue;
             };
-            validate_harness_tokens(&manifest_rel, token, collector);
+            validate_harness_tokens(manifest_rel, token, collector);
         }
     }
 }
@@ -725,7 +826,11 @@ fn validate_harness_tokens(source: &str, raw: &str, collector: &mut Collector) {
     }
 }
 
-fn check_statuses(ws: &Workspace, table: &IndexTable, collector: &mut Collector) {
+fn check_statuses(
+    table: &IndexTable,
+    loaded_profiles: &[(String, Profile)],
+    collector: &mut Collector,
+) {
     for (path, raw_status) in table.invalid_statuses() {
         collector.problem(
             "status",
@@ -735,10 +840,7 @@ fn check_statuses(ws: &Workspace, table: &IndexTable, collector: &mut Collector)
         );
     }
 
-    for profile_name in Profile::available(ws) {
-        let Ok(profile) = Profile::load(ws, &profile_name) else {
-            continue;
-        };
+    for (profile_name, profile) in loaded_profiles {
         let groups = [
             (AssetType::Skill, &profile.skills),
             (AssetType::Agent, &profile.agents),
@@ -763,10 +865,16 @@ fn check_statuses(ws: &Workspace, table: &IndexTable, collector: &mut Collector)
     }
 }
 
-fn check_profiles(ws: &Workspace, collector: &mut Collector) {
-    for profile_name in Profile::available(ws) {
+fn check_profiles(
+    ws: &Workspace,
+    profile_names: &[String],
+    existing_assets: &HashSet<(AssetType, String)>,
+    collector: &mut Collector,
+) -> Vec<(String, Profile)> {
+    let mut loaded = Vec::with_capacity(profile_names.len());
+    for profile_name in profile_names {
         let asset_path = format!("profiles/{profile_name}.json");
-        match Profile::load(ws, &profile_name) {
+        match Profile::load(ws, profile_name) {
             Err(err) => collector.problem("profiles", err.to_string()),
             Ok(profile) => {
                 if profile
@@ -780,12 +888,29 @@ fn check_profiles(ws: &Workspace, collector: &mut Collector) {
                         format!("{asset_path}: a description helps pick between profiles"),
                     );
                 }
-                for problem in profile.unknown_entries(ws) {
-                    collector.problem("profiles", format!("{asset_path}: {problem}"));
+                let groups = [
+                    (AssetType::Skill, "skills", &profile.skills),
+                    (AssetType::Agent, "agents", &profile.agents),
+                    (AssetType::Mcp, "mcp", &profile.mcp),
+                ];
+                for (asset_type, key, entries) in groups {
+                    for entry in entries {
+                        if entry == "*" {
+                            continue;
+                        }
+                        if !asset_exists_fast(ws, existing_assets, asset_type, entry) {
+                            collector.problem(
+                                "profiles",
+                                format!("{asset_path}: {key} entry \"{entry}\" does not exist"),
+                            );
+                        }
+                    }
                 }
+                loaded.push((profile_name.clone(), profile));
             }
         }
     }
+    loaded
 }
 
 fn list_eval_markdown_files(ws: &Workspace, subdir: &str) -> Vec<(String, String)> {
@@ -827,6 +952,7 @@ fn validate_eval_asset(
     rule: &str,
     file_rel: &str,
     asset: Option<&str>,
+    existing_assets: &HashSet<(AssetType, String)>,
     collector: &mut Collector,
 ) {
     let Some(asset) = asset.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -840,8 +966,8 @@ fn validate_eval_asset(
     let parts: Vec<&str> = asset.split('/').collect();
     let valid = parts.len() == 2
         && match parts[0] {
-            "skills" => Catalog::exists(ws, AssetType::Skill, parts[1]),
-            "agents" => Catalog::exists(ws, AssetType::Agent, parts[1]),
+            "skills" => asset_exists_fast(ws, existing_assets, AssetType::Skill, parts[1]),
+            "agents" => asset_exists_fast(ws, existing_assets, AssetType::Agent, parts[1]),
             _ => false,
         };
     if !valid {
@@ -857,6 +983,7 @@ fn has_markdown_section(text: &str, heading: &str) -> bool {
 fn check_eval_tasks(
     ws: &Workspace,
     task_files: &[(String, String)],
+    existing_assets: &HashSet<(AssetType, String)>,
     collector: &mut Collector,
 ) -> BTreeSet<String> {
     let mut tasked_assets = BTreeSet::new();
@@ -873,7 +1000,14 @@ fn check_eval_tasks(
         };
         let fm = parse_frontmatter(&text);
         let asset = fm.as_ref().and_then(|m| m.get("asset").map(String::as_str));
-        validate_eval_asset(ws, "eval tasks", rel_path, asset, collector);
+        validate_eval_asset(
+            ws,
+            "eval tasks",
+            rel_path,
+            asset,
+            existing_assets,
+            collector,
+        );
         if let Some(asset_val) = asset.map(str::trim).filter(|s| !s.is_empty()) {
             tasked_assets.insert(asset_val.to_string());
         }
@@ -918,6 +1052,7 @@ fn check_eval_evidence(
     ws: &Workspace,
     task_files: &[(String, String)],
     result_files: &[(String, String)],
+    existing_assets: &HashSet<(AssetType, String)>,
     collector: &mut Collector,
 ) -> BTreeSet<String> {
     let mut result_assets = BTreeSet::new();
@@ -940,7 +1075,14 @@ fn check_eval_evidence(
         };
         let fm = parse_frontmatter(&text);
         let asset = fm.as_ref().and_then(|m| m.get("asset").map(String::as_str));
-        validate_eval_asset(ws, "eval evidence", rel_path, asset, collector);
+        validate_eval_asset(
+            ws,
+            "eval evidence",
+            rel_path,
+            asset,
+            existing_assets,
+            collector,
+        );
         if let Some(asset_val) = asset.map(str::trim).filter(|s| !s.is_empty()) {
             result_assets.insert(asset_val.to_string());
         }
@@ -1015,19 +1157,31 @@ fn check_eval_evidence(
 }
 
 fn check_eval_coverage(
-    ws: &Workspace,
+    skill_names: &[String],
+    agent_names: &[String],
+    cached_frontmatter: &BTreeMap<String, BTreeMap<String, String>>,
     tasked_assets: &BTreeSet<String>,
     result_assets: &BTreeSet<String>,
     collector: &mut Collector,
 ) {
-    for (asset_type, dir_prefix) in [(AssetType::Skill, "skills"), (AssetType::Agent, "agents")] {
-        for name in Catalog::names(ws, asset_type) {
+    for (asset_type, dir_prefix, names) in [
+        (AssetType::Skill, "skills", skill_names),
+        (AssetType::Agent, "agents", agent_names),
+    ] {
+        for name in names {
             let key = format!("{dir_prefix}/{name}");
-            let asset_path = Catalog::path_of(asset_type, &name);
+            if tasked_assets.contains(&key) || result_assets.contains(&key) {
+                continue;
+            }
 
-            let waived = crate::evals::is_asset_waived(ws, asset_type, &name);
+            let entry_rel = Catalog::entry_of(asset_type, name);
+            let waived = cached_frontmatter
+                .get(&entry_rel)
+                .and_then(|fm| fm.get("evals"))
+                .is_some_and(|val| val.trim().eq_ignore_ascii_case("none"));
 
-            if !tasked_assets.contains(&key) && !result_assets.contains(&key) && !waived {
+            if !waived {
+                let asset_path = Catalog::path_of(asset_type, name);
                 collector.problem(
                     "eval coverage",
                     format!(
@@ -1039,32 +1193,38 @@ fn check_eval_coverage(
     }
 }
 
-fn check_cross_references(ws: &Workspace, collector: &mut Collector) {
-    let mut files = Vec::new();
-    for name in Catalog::names(ws, AssetType::Skill) {
-        files.push(Catalog::entry_of(AssetType::Skill, &name));
-    }
-    for name in Catalog::names(ws, AssetType::Agent) {
-        files.push(Catalog::entry_of(AssetType::Agent, &name));
-    }
+fn check_cross_references(
+    skill_names: &[String],
+    agent_names: &[String],
+    cached_contents: &BTreeMap<String, String>,
+    existing_assets: &HashSet<(AssetType, String)>,
+    collector: &mut Collector,
+) {
+    let entries = skill_names
+        .iter()
+        .map(|name| Catalog::entry_of(AssetType::Skill, name))
+        .chain(
+            agent_names
+                .iter()
+                .map(|name| Catalog::entry_of(AssetType::Agent, name)),
+        );
 
-    for rel_path in files {
-        let Ok(full) = ws.confine(&rel_path) else {
+    for rel_path in entries {
+        let Some(text) = cached_contents.get(&rel_path) else {
             continue;
         };
-        let Ok(text) = fs::read_to_string(full) else {
-            continue;
-        };
-        for caps in CROSS_REF_RE.captures_iter(&text) {
+        for caps in CROSS_REF_RE.captures_iter(text) {
             let dir = &caps[1];
             let name = &caps[2];
-            let exists = match dir {
-                "skills" => Catalog::exists(ws, AssetType::Skill, name),
-                "agents" => Catalog::exists(ws, AssetType::Agent, name),
-                "mcp" => Catalog::exists(ws, AssetType::Mcp, name),
-                "plugins" => Catalog::exists(ws, AssetType::Plugin, name),
-                _ => false,
+            let asset_type = match dir {
+                "skills" => Some(AssetType::Skill),
+                "agents" => Some(AssetType::Agent),
+                "mcp" => Some(AssetType::Mcp),
+                "plugins" => Some(AssetType::Plugin),
+                _ => None,
             };
+            let exists =
+                asset_type.is_some_and(|t| existing_assets.contains(&(t, name.to_string())));
             if !exists {
                 collector.problem(
                     "cross-references",
@@ -1094,7 +1254,11 @@ fn is_walkable_entry(entry: &DirEntry) -> bool {
     true
 }
 
-fn check_workspace_hygiene(ws: &Workspace, collector: &mut Collector) {
+fn check_workspace_hygiene(
+    ws: &Workspace,
+    cached_contents: &BTreeMap<String, String>,
+    collector: &mut Collector,
+) {
     let mut walked = Vec::new();
     for entry in WalkDir::new(ws.root())
         .follow_links(false)
@@ -1132,10 +1296,16 @@ fn check_workspace_hygiene(ws: &Workspace, collector: &mut Collector) {
             continue;
         }
 
-        let Ok(bytes) = fs::read(&abs_path) else {
-            continue;
+        let bytes;
+        let text: Cow<'_, str> = if let Some(cached) = cached_contents.get(&rel_path) {
+            Cow::Borrowed(cached.as_str())
+        } else {
+            let Ok(raw) = fs::read(&abs_path) else {
+                continue;
+            };
+            bytes = raw;
+            String::from_utf8_lossy(&bytes)
         };
-        let text = String::from_utf8_lossy(&bytes);
 
         if check_secret && SECRET_RE.is_match(&text) {
             collector.problem(

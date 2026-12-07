@@ -7,7 +7,6 @@ import {
   importSkill,
   openInEditor,
   previewAssetBudget,
-  profileIncludesAsset,
   setAssetStatus,
   setProfileMembership,
   summarizeSyncActions,
@@ -181,6 +180,32 @@ export function CatalogueView({
     return map;
   }, [catalogue]);
 
+  const profileMembershipByName = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        skills: Set<string>;
+        agents: Set<string>;
+        mcp: Set<string>;
+      }
+    >();
+    for (const profile of catalogue?.profiles ?? []) {
+      map.set(profile.name, {
+        skills: new Set(profile.skills),
+        agents: new Set(profile.agents),
+        mcp: new Set(profile.mcp),
+      });
+    }
+    return map;
+  }, [catalogue]);
+
+  const activePluginSync = localPluginSync ?? externalPluginSync ?? null;
+  const pluginSyncSummary = useMemo(
+    () =>
+      activePluginSync ? summarizeSyncActions(activePluginSync.report) : null,
+    [activePluginSync],
+  );
+
   if (!catalogue) {
     return (
       <div className="card empty-state">
@@ -188,11 +213,6 @@ export function CatalogueView({
       </div>
     );
   }
-
-  const activePluginSync = localPluginSync ?? externalPluginSync ?? null;
-  const pluginSyncSummary = activePluginSync
-    ? summarizeSyncActions(activePluginSync.report)
-    : null;
 
   async function handleStatusChange(assetPath: string, nextStatus: AssetStatus) {
     const key = `status:${assetPath}`;
@@ -756,7 +776,22 @@ export function CatalogueView({
                     ) : (
                       <div className="profile-checks">
                         {catalogue.profiles.map((profile) => {
-                          const checked = profileIncludesAsset(profile, asset);
+                          const membership = profileMembershipByName.get(
+                            profile.name,
+                          );
+                          const setForType =
+                            asset.assetType === "skill"
+                              ? membership?.skills
+                              : asset.assetType === "agent"
+                                ? membership?.agents
+                                : asset.assetType === "mcp"
+                                  ? membership?.mcp
+                                  : undefined;
+                          const checked = Boolean(
+                            setForType &&
+                              (setForType.has("*") ||
+                                setForType.has(asset.name)),
+                          );
                           const toggleKey = `profile:${profile.name}:${asset.assetType}:${asset.name}`;
                           return (
                             <label

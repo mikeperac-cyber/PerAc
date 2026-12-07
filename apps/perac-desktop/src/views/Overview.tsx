@@ -140,6 +140,41 @@ export function OverviewView({
     );
   }, [overview]);
 
+  const totalDriftedOrDangling = useMemo(
+    () =>
+      orderedHarnesses.reduce(
+        (acc, h) => acc + h.drifted + h.dangling,
+        0,
+      ),
+    [orderedHarnesses],
+  );
+
+  const healthyHarnesses = useMemo(
+    () =>
+      orderedHarnesses.filter(
+        (h) =>
+          h.present &&
+          h.drifted === 0 &&
+          h.dangling === 0 &&
+          h.missing === 0 &&
+          h.foreign === 0 &&
+          h.orphan === 0 &&
+          h.copy === 0,
+      ).length,
+    [orderedHarnesses],
+  );
+
+  const maxProfileTokens = useMemo(() => {
+    if (!overview) {
+      return 1;
+    }
+    return Math.max(
+      1,
+      budgetLimit ?? 0,
+      ...overview.profileBudgets.map((p) => p.tokens),
+    );
+  }, [overview, budgetLimit]);
+
   if (!overview) {
     return (
       <div className="card empty-state">
@@ -150,27 +185,8 @@ export function OverviewView({
     );
   }
 
-  const totalDriftedOrDangling = orderedHarnesses.reduce(
-    (acc, h) => acc + h.drifted + h.dangling,
-    0,
-  );
-  const healthyHarnesses = orderedHarnesses.filter(
-    (h) =>
-      h.present &&
-      h.drifted === 0 &&
-      h.dangling === 0 &&
-      h.missing === 0 &&
-      h.foreign === 0 &&
-      h.orphan === 0 &&
-      h.copy === 0,
-  ).length;
   const overBudget =
     budgetLimit !== null && overview.totalTokens > budgetLimit;
-  const maxProfileTokens = Math.max(
-    1,
-    budgetLimit ?? 0,
-    ...overview.profileBudgets.map((p) => p.tokens),
-  );
   const activeGuide = liveGuide ?? overview.guide;
   const clampedScore = Math.max(0, Math.min(100, activeGuide.health_score));
   const scoreTone = healthScoreTone(clampedScore);

@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   deriveHealthSnapshot,
@@ -23,21 +31,49 @@ import {
   type SyncReport,
   type WorkspaceStatus,
 } from "./api";
-import {
-  CommandPalette,
-  type PaletteCommandItem,
-} from "./components/CommandPalette";
-import { SettingsModal } from "./components/SettingsModal";
-import { CatalogueView } from "./views/Catalogue";
-import { GuidanceEvolutionView } from "./views/GuidanceEvolution";
+import type { PaletteCommandItem } from "./components/CommandPalette";
 import { OverviewView, type AppNavTab } from "./views/Overview";
-import { RoutingEvalsView } from "./views/RoutingEvals";
-import { UsagePruneView } from "./views/UsagePrune";
 import {
   createSingleFlightRunner,
   healthScoreTone,
   type SingleFlightRunner,
 } from "./views/viewHelpers";
+
+const CommandPalette = lazy(() =>
+  import("./components/CommandPalette").then((m) => ({
+    default: m.CommandPalette,
+  })),
+);
+const SettingsModal = lazy(() =>
+  import("./components/SettingsModal").then((m) => ({
+    default: m.SettingsModal,
+  })),
+);
+const GuidanceEvolutionView = lazy(() =>
+  import("./views/GuidanceEvolution").then((m) => ({
+    default: m.GuidanceEvolutionView,
+  })),
+);
+const CatalogueView = lazy(() =>
+  import("./views/Catalogue").then((m) => ({
+    default: m.CatalogueView,
+  })),
+);
+const RoutingEvalsView = lazy(() =>
+  import("./views/RoutingEvals").then((m) => ({
+    default: m.RoutingEvalsView,
+  })),
+);
+const UsagePruneView = lazy(() =>
+  import("./views/UsagePrune").then((m) => ({
+    default: m.UsagePruneView,
+  })),
+);
+
+interface RefreshWorkspaceOptions {
+  budgetLimitOverride?: number | null;
+  includeSettings?: boolean;
+}
 
 export function App() {
   const [tab, setTab] = useState<AppNavTab>("overview");
@@ -66,8 +102,11 @@ export function App() {
 
   const mountedRef = useRef(true);
   const workspaceStatusRef = useRef<WorkspaceStatus | null>(null);
+  const settingsRef = useRef<AppSettings | null>(null);
   const workspaceEpochRef = useRef(0);
-  const refreshRunnerRef = useRef<SingleFlightRunner<number | null> | null>(null);
+  const refreshRunnerRef = useRef<SingleFlightRunner<RefreshWorkspaceOptions> | null>(
+    null,
+  );
 
   const shortcutHint = useMemo(() => {
     const isMac =
@@ -83,21 +122,29 @@ export function App() {
     };
   }, []);
 
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
   const reportError = useCallback((err: unknown) => {
     setError(formatErrorMessage(err));
   }, []);
 
   const refreshWorkspaceData = useCallback(
-    (budgetLimitOverride?: number | null) => {
+    (options?: RefreshWorkspaceOptions) => {
       if (!refreshRunnerRef.current) {
-        refreshRunnerRef.current = createSingleFlightRunner<number | null>(
-          async (limitOverride) => {
+        refreshRunnerRef.current = createSingleFlightRunner<RefreshWorkspaceOptions>(
+          async (opts) => {
             const epoch = workspaceEpochRef.current;
             setRefreshing(true);
             try {
+              const shouldFetchSettings =
+                Boolean(opts?.includeSettings) || settingsRef.current === null;
               const [nextSettings, nextOverview, nextCatalogue] =
                 await Promise.all([
-                  getSettings(),
+                  shouldFetchSettings
+                    ? getSettings()
+                    : Promise.resolve(settingsRef.current),
                   getOverview(),
                   listCatalogue(),
                 ]);
@@ -108,13 +155,17 @@ export function App() {
               ) {
                 return;
               }
-              setSettings(nextSettings);
+              if (shouldFetchSettings && nextSettings) {
+                settingsRef.current = nextSettings;
+                setSettings(nextSettings);
+              }
+              const effectiveSettings = nextSettings ?? settingsRef.current;
               setOverview(nextOverview);
               setCatalogue(nextCatalogue);
               const limit =
-                limitOverride !== undefined
-                  ? limitOverride
-                  : nextSettings.budgetLimit;
+                opts?.budgetLimitOverride !== undefined
+                  ? opts.budgetLimitOverride
+                  : effectiveSettings?.budgetLimit ?? null;
               setHealth(deriveHealthSnapshot(nextOverview, limit));
             } catch (err) {
               if (mountedRef.current && epoch === workspaceEpochRef.current) {
@@ -131,7 +182,7 @@ export function App() {
             workspaceStatusRef.current?.kind === "ready",
         );
       }
-      return refreshRunnerRef.current.trigger(budgetLimitOverride);
+      return refreshRunnerRef.current.trigger(options);
     },
     [reportError],
   );
@@ -150,12 +201,15 @@ export function App() {
         }
         workspaceEpochRef.current += 1;
         workspaceStatusRef.current = status;
+        settingsRef.current = loadedSettings;
         setWorkspaceStatus(status);
         setSettings(loadedSettings);
         if (isUninitialized(status)) {
           setOnboardingPath(status.suggestedPath);
         } else {
-          await refreshWorkspaceData(loadedSettings.budgetLimit);
+          await refreshWorkspaceData({
+            budgetLimitOverride: loadedSettings.budgetLimit,
+          });
         }
       } catch (err) {
         if (!cancelled) {
@@ -234,7 +288,7 @@ export function App() {
         setHealth(null);
         setPaletteOpen(false);
       } else {
-        await refreshWorkspaceData();
+        await refreshWorkspaceData({ includeSettings: true });
       }
     },
     [refreshWorkspaceData],
@@ -289,13 +343,14 @@ export function App() {
 
   const handleSettingsSaved = useCallback(
     async (saved: AppSettings, workspaceChanged: boolean) => {
+      settingsRef.current = saved;
       setSettings(saved);
       setActionNotice("Settings saved.");
       if (workspaceChanged) {
         const nextStatus = await getWorkspaceStatus();
         await applyWorkspaceStatus(nextStatus);
       } else {
-        await refreshWorkspaceData(saved.budgetLimit);
+        await refreshWorkspaceData({ budgetLimitOverride: saved.budgetLimit });
       }
     },
     [applyWorkspaceStatus, refreshWorkspaceData],
@@ -629,7 +684,9 @@ export function App() {
               type="button"
               className="btn btn-sm"
               disabled={refreshing}
-              onClick={() => void refreshWorkspaceData()}
+              onClick={() =>
+                void refreshWorkspaceData({ includeSettings: true })
+              }
             >
               {refreshing ? "Refreshing…" : "Refresh"}
             </button>
@@ -720,64 +777,72 @@ export function App() {
           />
         )}
 
-        {tab === "guidance" && (
-          <GuidanceEvolutionView
-            key={`guidance:${workspacePath}`}
-            defaultProvider={settings?.provider ?? "ollama"}
-            ollamaUrl={settings?.ollamaUrl ?? "http://127.0.0.1:11434"}
-            apiUrl={settings?.apiUrl ?? null}
-            onRefresh={() => refreshWorkspaceData()}
-            onError={reportError}
-          />
-        )}
+        <Suspense fallback={<div className="panel muted">Loading view…</div>}>
+          {tab === "guidance" && (
+            <GuidanceEvolutionView
+              key={`guidance:${workspacePath}`}
+              defaultProvider={settings?.provider ?? "ollama"}
+              ollamaUrl={settings?.ollamaUrl ?? "http://127.0.0.1:11434"}
+              apiUrl={settings?.apiUrl ?? null}
+              onRefresh={() => refreshWorkspaceData()}
+              onError={reportError}
+            />
+          )}
 
-        {tab === "catalogue" && (
-          <CatalogueView
-            key={`catalogue:${workspacePath}`}
-            catalogue={catalogue}
-            loading={refreshing}
-            externalPluginSync={externalPluginSync}
-            onClearExternalPluginSync={() => setExternalPluginSync(null)}
-            onRefresh={() => refreshWorkspaceData()}
-            onError={reportError}
-          />
-        )}
+          {tab === "catalogue" && (
+            <CatalogueView
+              key={`catalogue:${workspacePath}`}
+              catalogue={catalogue}
+              loading={refreshing}
+              externalPluginSync={externalPluginSync}
+              onClearExternalPluginSync={() => setExternalPluginSync(null)}
+              onRefresh={() => refreshWorkspaceData()}
+              onError={reportError}
+            />
+          )}
 
-        {tab === "routing" && (
-          <RoutingEvalsView
-            key={`routing:${workspacePath}`}
-            defaultProvider={settings?.provider ?? "ollama"}
-            ollamaUrl={settings?.ollamaUrl ?? "http://127.0.0.1:11434"}
-            apiUrl={settings?.apiUrl ?? null}
-            onOpenEvolutionLab={() => setTab("guidance")}
-            onError={reportError}
-          />
-        )}
+          {tab === "routing" && (
+            <RoutingEvalsView
+              key={`routing:${workspacePath}`}
+              defaultProvider={settings?.provider ?? "ollama"}
+              ollamaUrl={settings?.ollamaUrl ?? "http://127.0.0.1:11434"}
+              apiUrl={settings?.apiUrl ?? null}
+              onOpenEvolutionLab={() => setTab("guidance")}
+              onError={reportError}
+            />
+          )}
 
-        {tab === "usage" && (
-          <UsagePruneView
-            key={`usage:${workspacePath}`}
-            defaultStaleDays={settings?.staleDays ?? 90}
-            onRefresh={() => refreshWorkspaceData()}
-            onError={reportError}
-          />
-        )}
+          {tab === "usage" && (
+            <UsagePruneView
+              key={`usage:${workspacePath}`}
+              defaultStaleDays={settings?.staleDays ?? 90}
+              onRefresh={() => refreshWorkspaceData()}
+              onError={reportError}
+            />
+          )}
+        </Suspense>
       </main>
 
-      <CommandPalette
-        open={paletteOpen}
-        items={commandItems}
-        onClose={() => setPaletteOpen(false)}
-      />
+      {paletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={paletteOpen}
+            items={commandItems}
+            onClose={() => setPaletteOpen(false)}
+          />
+        </Suspense>
+      )}
 
-      {settings && (
-        <SettingsModal
-          open={settingsOpen}
-          settings={settings}
-          onClose={() => setSettingsOpen(false)}
-          onSaved={handleSettingsSaved}
-          onError={reportError}
-        />
+      {settings && settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsModal
+            open={settingsOpen}
+            settings={settings}
+            onClose={() => setSettingsOpen(false)}
+            onSaved={handleSettingsSaved}
+            onError={reportError}
+          />
+        </Suspense>
       )}
     </div>
   );

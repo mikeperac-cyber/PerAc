@@ -90,6 +90,31 @@ pub fn audit(ws: &Workspace, opts: &DoctorOptions) -> Result<DoctorReport, Perac
     let skill_set: BTreeSet<&str> = skills.iter().map(String::as_str).collect();
     let agent_set: BTreeSet<&str> = agents.iter().map(String::as_str).collect();
 
+    struct DoctorAsset {
+        asset_type: AssetType,
+        name: String,
+        asset_path: String,
+        deprecated: bool,
+        collides: bool,
+    }
+
+    let mut prepared_assets = Vec::with_capacity(skills.len() + agents.len());
+    for (asset_type, pool) in [(AssetType::Skill, &skills), (AssetType::Agent, &agents)] {
+        for name in pool {
+            let asset_path = Catalog::path_of(asset_type, name);
+            let deprecated =
+                table.as_ref().and_then(|t| t.status_for(&asset_path)) == Some(Status::Deprecated);
+            let collides = skill_set.contains(name.as_str()) && agent_set.contains(name.as_str());
+            prepared_assets.push(DoctorAsset {
+                asset_type,
+                name: name.clone(),
+                asset_path,
+                deprecated,
+                collides,
+            });
+        }
+    }
+
     let mut warnings = Vec::new();
     let mut errors = Vec::new();
     let mut repairs = Vec::new();
@@ -109,55 +134,59 @@ pub fn audit(ws: &Workspace, opts: &DoctorOptions) -> Result<DoctorReport, Perac
         let mut health = HarnessHealth::new(kind, present);
         let mut claimed_dests = BTreeSet::new();
 
-        for (asset_type, pool) in [(AssetType::Skill, &skills), (AssetType::Agent, &agents)] {
-            for name in pool {
-                let asset_path = Catalog::path_of(asset_type, name);
-                if table
-                    .as_ref()
-                    .is_some_and(|t| !t.supports(kind.as_str(), &asset_path))
-                {
-                    continue;
-                }
-
-                let collides =
-                    skill_set.contains(name.as_str()) && agent_set.contains(name.as_str());
-                let dest = adapter.asset_dest(&base, asset_type, name, collides);
-                if let Some(ref d) = dest {
-                    claimed_dests.insert(normalize_link_target(d));
-                }
-
-                if table.as_ref().and_then(|t| t.status_for(&asset_path))
-                    == Some(Status::Deprecated)
-                {
-                    let status = adapter.inspect_asset(ws, &base, asset_type, name, collides);
-                    if !matches!(status, LinkStatus::Missing) {
-                        warnings.push(format!(
-                            "{kind}: {asset_path} is deprecated and still linked — unlink it or restore its status in INDEX.md"
-                        ));
-                    }
-                    continue;
-                }
-
-                health.expected += 1;
-                let status = adapter.inspect_asset(ws, &base, asset_type, name, collides);
-                let ctx = AuditContext {
-                    ws,
-                    kind,
-                    asset_type,
-                    name,
-                    asset_path: &asset_path,
-                    dest: dest.as_deref(),
-                    opts,
-                };
-                process_asset_status(
-                    &ctx,
-                    status,
-                    &mut health,
-                    &mut repairs,
-                    &mut warnings,
-                    &mut errors,
-                )?;
+        for asset in &prepared_assets {
+            if table
+                .as_ref()
+                .is_some_and(|t| !t.supports(kind.as_str(), &asset.asset_path))
+            {
+                continue;
             }
+
+            if !present {
+                if !asset.deprecated {
+                    health.expected += 1;
+                    health.missing += 1;
+                }
+                continue;
+            }
+
+            let dest = adapter.asset_dest(&base, asset.asset_type, &asset.name, asset.collides);
+            if let Some(ref d) = dest {
+                claimed_dests.insert(normalize_link_target(d));
+            }
+
+            if asset.deprecated {
+                let status =
+                    adapter.inspect_asset(ws, &base, asset.asset_type, &asset.name, asset.collides);
+                if !matches!(status, LinkStatus::Missing) {
+                    warnings.push(format!(
+                        "{kind}: {} is deprecated and still linked — unlink it or restore its status in INDEX.md",
+                        asset.asset_path
+                    ));
+                }
+                continue;
+            }
+
+            health.expected += 1;
+            let status =
+                adapter.inspect_asset(ws, &base, asset.asset_type, &asset.name, asset.collides);
+            let ctx = AuditContext {
+                ws,
+                kind,
+                asset_type: asset.asset_type,
+                name: &asset.name,
+                asset_path: &asset.asset_path,
+                dest: dest.as_deref(),
+                opts,
+            };
+            process_asset_status(
+                &ctx,
+                status,
+                &mut health,
+                &mut repairs,
+                &mut warnings,
+                &mut errors,
+            )?;
         }
 
         if present {
@@ -368,7 +397,11 @@ fn repair_cursor_mdc(
 }
 
 fn collect_existing_names(ws: &Workspace, asset_type: AssetType) -> Vec<String> {
-    Catalog::names(ws, asset_type)
+    let names = Catalog::names(ws, asset_type);
+    if asset_type == AssetType::Agent {
+        return names;
+    }
+    names
         .into_iter()
         .filter(|name| Catalog::exists(ws, asset_type, name))
         .collect()

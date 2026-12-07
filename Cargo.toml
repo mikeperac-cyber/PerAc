@@ -1,3 +1,8 @@
 [workspace]
 members = ["crates/perac-core", "crates/perac-cli", "apps/perac-desktop/src-tauri"]
 resolver = "2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

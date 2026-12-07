@@ -1,6 +1,5 @@
 use std::fmt;
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -11,7 +10,7 @@ use crate::link_state::{
     is_windows_privilege_error, remove_link_only,
 };
 use crate::sync::SyncAction;
-use crate::{AssetType, Catalog, PeracError, Workspace};
+use crate::{AssetType, Catalog, PeracError, Workspace, parse_frontmatter};
 
 pub use crate::HARNESS_NAMES;
 
@@ -254,6 +253,9 @@ impl HarnessAdapter for LinkHarnessAdapter {
         let Some(dest) = self.asset_dest(base, asset_type, name, name_collides) else {
             return LinkStatus::Missing;
         };
+        if fs::symlink_metadata(&dest).is_err() {
+            return LinkStatus::Missing;
+        }
         let asset_path = Catalog::path_of(asset_type, name);
         let repo_path = ws
             .confine(&asset_path)
@@ -437,7 +439,9 @@ impl CursorAdapter {
         let entry_rel = Catalog::entry_of(asset_type, name);
         let entry_path = ws.confine(&entry_rel)?;
         let raw = fs::read_to_string(entry_path)?;
-        let desc = Catalog::describe(ws, asset_type, name).unwrap_or_default();
+        let desc = parse_frontmatter(&raw)
+            .and_then(|fm| fm.get("description").cloned())
+            .unwrap_or_default();
         Ok(render_cursor_mdc(&desc, &raw))
     }
 }
@@ -480,18 +484,12 @@ impl HarnessAdapter for CursorAdapter {
         let Some(dest) = self.asset_dest(base, asset_type, name, name_collides) else {
             return LinkStatus::Missing;
         };
-        let Ok(expected) = self.expected_mdc(ws, asset_type, name) else {
-            return if fs::symlink_metadata(&dest).is_ok() {
-                LinkStatus::Orphan
-            } else {
-                LinkStatus::Missing
-            };
-        };
-
         let meta = match fs::symlink_metadata(&dest) {
             Ok(meta) => meta,
-            Err(err) if err.kind() == ErrorKind::NotFound => return LinkStatus::Missing,
             Err(_) => return LinkStatus::Missing,
+        };
+        let Ok(expected) = self.expected_mdc(ws, asset_type, name) else {
+            return LinkStatus::Orphan;
         };
 
         let Ok(actual) = fs::read(&dest) else {

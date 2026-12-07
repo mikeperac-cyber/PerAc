@@ -252,7 +252,7 @@ pub fn get_overview_core(state: &AppState) -> Result<OverviewDto, String> {
     let active_assets = active.len();
     let profile_budgets = budget::by_profile(&ws, &all_items);
     let collisions = budget::collisions(&active, COLLISION_THRESHOLD);
-    let guide = guide::diagnose(
+    let guide = guide::diagnose_with_snapshot(
         &ws,
         &GuideOptions {
             budget_limit: settings.budget_limit,
@@ -260,8 +260,11 @@ pub fn get_overview_core(state: &AppState) -> Result<OverviewDto, String> {
             include_usage: false,
             ..Default::default()
         },
-    )
-    .map_err(map_err)?;
+        &checks,
+        &doctor,
+        &active,
+        &collisions,
+    );
 
     Ok(OverviewDto {
         workspace_path: ws.root().to_string_lossy().into_owned(),
@@ -279,7 +282,8 @@ pub fn get_overview_core(state: &AppState) -> Result<OverviewDto, String> {
 pub fn list_catalogue_core(state: &AppState) -> Result<CatalogueDto, String> {
     let ws = open_configured_workspace(state)?;
     let table = IndexTable::load(&ws).ok();
-    let budget_items = budget::measure(&ws);
+    let raw_assets = Catalog::assets(&ws);
+    let budget_items = budget::measure_with_assets(&raw_assets, table.as_ref());
     let active = budget::carried(&budget_items);
     let collisions = budget::collisions(&active, COLLISION_THRESHOLD);
 
@@ -288,7 +292,7 @@ pub fn list_catalogue_core(state: &AppState) -> Result<CatalogueDto, String> {
         .map(|item| (item.path.as_str(), item.tokens))
         .collect();
 
-    let assets = Catalog::assets(&ws)
+    let assets = raw_assets
         .into_iter()
         .map(|asset| {
             let status = table
