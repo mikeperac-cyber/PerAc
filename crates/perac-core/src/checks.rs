@@ -1024,15 +1024,8 @@ fn check_eval_coverage(
         for name in Catalog::names(ws, asset_type) {
             let key = format!("{dir_prefix}/{name}");
             let asset_path = Catalog::path_of(asset_type, &name);
-            let entry_rel = Catalog::entry_of(asset_type, &name);
 
-            let waived = ws
-                .confine(&entry_rel)
-                .ok()
-                .and_then(|p| fs::read_to_string(p).ok())
-                .and_then(|text| parse_frontmatter(&text))
-                .and_then(|fm| fm.get("evals").cloned())
-                .is_some_and(|val| val.trim().eq_ignore_ascii_case("none"));
+            let waived = crate::evals::is_asset_waived(ws, asset_type, &name);
 
             if !tasked_assets.contains(&key) && !result_assets.contains(&key) && !waived {
                 collector.problem(

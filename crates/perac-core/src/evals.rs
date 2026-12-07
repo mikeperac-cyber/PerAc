@@ -413,6 +413,7 @@ pub fn run_and_judge(
         &task,
         &date,
         &opts.model,
+        provider.name(),
         &judge_model,
         &baseline_output,
         &with_asset_output,
@@ -458,6 +459,16 @@ pub fn override_verdict(
     let updated = apply_human_override(&existing, verdict, note, &normalized_rel)?;
     atomic_write_in_results(ws, &normalized_rel, &updated)?;
     Ok(abs_path)
+}
+
+pub(crate) fn is_asset_waived(ws: &Workspace, asset_type: AssetType, name: &str) -> bool {
+    let entry_rel = Catalog::entry_of(asset_type, name);
+    ws.confine(&entry_rel)
+        .ok()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|text| parse_frontmatter(&text))
+        .and_then(|fm| fm.get("evals").cloned())
+        .is_some_and(|val| val.trim().eq_ignore_ascii_case("none"))
 }
 
 fn parse_asset_ref(asset: &str) -> Option<(AssetType, &str)> {
@@ -653,10 +664,12 @@ fn sanitize_frontmatter_value(value: &str) -> String {
         .to_string()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_result_markdown(
     task: &EvalTask,
     date: &str,
     model: &str,
+    provider_name: &str,
     judge_model: &str,
     baseline_output: &str,
     with_asset_output: &str,
@@ -693,7 +706,7 @@ fn render_result_markdown(
          asset: {}\n\
          recorded: {}\n\
          model: {}\n\
-         harness: ollama\n\
+         harness: {}\n\
          judge: {}\n\
          verdict: {}\n\
          ---\n\n\
@@ -710,6 +723,7 @@ fn render_result_markdown(
         sanitize_frontmatter_value(&task.asset),
         sanitize_frontmatter_value(date),
         sanitize_frontmatter_value(model),
+        sanitize_frontmatter_value(provider_name),
         sanitize_frontmatter_value(judge_model),
         judge.verdict.as_str(),
         task.name,

@@ -21,6 +21,10 @@ import {
   type ScaffoldResult,
   type SyncReport,
 } from "../api";
+import {
+  nextNewAssetDescription,
+  type ScaffoldableAssetType,
+} from "./viewHelpers";
 
 interface CatalogueProps {
   catalogue: CatalogueDto | null;
@@ -30,8 +34,6 @@ interface CatalogueProps {
   onRefresh: () => Promise<void>;
   onError: (err: unknown) => void;
 }
-
-type ScaffoldableAssetType = "skill" | "agent" | "plugin";
 
 const STATUS_BADGE: Record<AssetStatus, string> = {
   active: "badge badge-ok",
@@ -288,6 +290,11 @@ export function CatalogueView({
     setNewWithEval(true);
     setBudgetPreview(null);
     setNewModalOpen(true);
+  }
+
+  function handleNewAssetTypeChange(nextType: ScaffoldableAssetType) {
+    setNewAssetType(nextType);
+    setNewDescription((prev) => nextNewAssetDescription(prev, nextType));
   }
 
   function toggleNewHarness(harness: string, checked: boolean) {
@@ -848,7 +855,9 @@ export function CatalogueView({
                     value={newAssetType}
                     disabled={creatingAsset}
                     onChange={(e) =>
-                      setNewAssetType(e.target.value as ScaffoldableAssetType)
+                      handleNewAssetTypeChange(
+                        e.target.value as ScaffoldableAssetType,
+                      )
                     }
                   >
                     <option value="skill">Skill (skills/&lt;name&gt;/SKILL.md)</option>
@@ -894,7 +903,11 @@ export function CatalogueView({
                   value={newDescription}
                   disabled={creatingAsset}
                   onChange={(e) => setNewDescription(e.target.value)}
-                  placeholder="Use when reviewing API payloads or backward compatibility before release…"
+                  placeholder={
+                    needsUseWhen
+                      ? "Use when reviewing API payloads or backward compatibility before release…"
+                      : "Describe what this plugin bundle provides…"
+                  }
                 />
                 {needsUseWhen &&
                   trimmedNewDesc.length > 0 &&

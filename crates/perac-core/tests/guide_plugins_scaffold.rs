@@ -892,6 +892,52 @@ fn guide_diagnose_scores_healthy_vs_broken_workspace_and_emits_prioritized_actio
             .iter()
             .any(|a| a.kind == GuidedActionKind::DeprecateUnused)
     );
+
+    // Non-auto-fixable wiring action (e.g. orphan file with dangling == 0 and undrifted_copies == 0)
+    // must emit `perac doctor`, never `perac doctor --fix --apply`.
+    let manual_root = tmp.path().join("manual-wiring");
+    let manual_ws = perac_core::starter::init_workspace(&manual_root, false).unwrap();
+    scaffold::create_asset(
+        &manual_ws,
+        &ScaffoldOptions {
+            asset_type: AssetType::Skill,
+            name: "clean-skill".to_string(),
+            description: "Use when checking clean wiring.".to_string(),
+            harnesses: vec!["claude".to_string()],
+            with_eval: false,
+        },
+    )
+    .unwrap();
+    let manual_bases = make_harness_bases(&tmp.path().join("manual-harnesses"));
+    sync::plan_and_apply(
+        &manual_ws,
+        &SyncOptions {
+            targets: vec![HarnessKind::Claude],
+            base_overrides: manual_bases.clone(),
+            apply: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(link_dir_for_test(
+        &manual_root.join("skills/clean-skill"),
+        &manual_bases[&HarnessKind::Claude].join("skills/orphan-link"),
+    ));
+    let manual_report = guide::diagnose(
+        &manual_ws,
+        &GuideOptions {
+            base_overrides: manual_bases,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let hygiene_action = manual_report
+        .actions
+        .iter()
+        .find(|a| a.id == "repair-harnesses:hygiene")
+        .expect("expected repair-harnesses:hygiene action");
+    assert!(!hygiene_action.auto_fixable);
+    assert_eq!(hygiene_action.cli_command, "perac doctor");
 }
 
 #[test]

@@ -51,6 +51,8 @@ export function RoutingEvalsView({
 
   const [selectedProvider, setSelectedProvider] =
     useState<ProviderKind>(defaultProvider);
+  const selectedProviderRef = useRef(selectedProvider);
+  selectedProviderRef.current = selectedProvider;
   const [apiUrlDraft, setApiUrlDraft] = useState<string>(
     defaultProvider === "openai-compat"
       ? (apiUrl ?? "http://127.0.0.1:1234/v1")
@@ -58,6 +60,7 @@ export function RoutingEvalsView({
   );
   const apiUrlDraftRef = useRef(apiUrlDraft);
   apiUrlDraftRef.current = apiUrlDraft;
+  const modelsReqIdRef = useRef(0);
 
   const [providerState, setProviderState] = useState<ProviderState>({
     kind: "checking",
@@ -84,7 +87,8 @@ export function RoutingEvalsView({
 
   const refreshModels = useCallback(
     async (providerOverride?: ProviderKind, urlOverride?: string) => {
-      const targetProvider = providerOverride ?? selectedProvider;
+      const reqId = ++modelsReqIdRef.current;
+      const targetProvider = providerOverride ?? selectedProviderRef.current;
       const targetUrl = (urlOverride ?? apiUrlDraftRef.current).trim();
       setProviderState({ kind: "checking" });
       setProviderActionError(null);
@@ -93,6 +97,9 @@ export function RoutingEvalsView({
           provider: targetProvider,
           apiUrl: targetUrl || undefined,
         });
+        if (reqId !== modelsReqIdRef.current) {
+          return;
+        }
         setProviderState({ kind: "online", models });
         setSelectedModel((prev) =>
           prev && models.includes(prev) ? prev : (models[0] ?? ""),
@@ -101,13 +108,16 @@ export function RoutingEvalsView({
           prev && models.includes(prev) ? prev : "",
         );
       } catch (err) {
+        if (reqId !== modelsReqIdRef.current) {
+          return;
+        }
         setProviderState({
           kind: "offline",
           error: formatProviderError(err, targetProvider),
         });
       }
     },
-    [selectedProvider],
+    [],
   );
 
   const refreshSuite = useCallback(async () => {
@@ -128,6 +138,7 @@ export function RoutingEvalsView({
         ? (apiUrl ?? "http://127.0.0.1:1234/v1")
         : ollamaUrl;
     setSelectedProvider(defaultProvider);
+    selectedProviderRef.current = defaultProvider;
     setApiUrlDraft(nextUrl);
     apiUrlDraftRef.current = nextUrl;
     void refreshModels(defaultProvider, nextUrl);
@@ -309,6 +320,7 @@ export function RoutingEvalsView({
                   nextProv === "openai-compat"
                     ? (apiUrl ?? "http://127.0.0.1:1234/v1")
                     : ollamaUrl;
+                selectedProviderRef.current = nextProv;
                 setSelectedProvider(nextProv);
                 setApiUrlDraft(nextUrl);
                 apiUrlDraftRef.current = nextUrl;
@@ -328,11 +340,14 @@ export function RoutingEvalsView({
               className="input mono"
               value={apiUrlDraft}
               disabled={anyModelBusy}
-              onChange={(e) => setApiUrlDraft(e.target.value)}
+              onChange={(e) => {
+                apiUrlDraftRef.current = e.target.value;
+                setApiUrlDraft(e.target.value);
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   e.preventDefault();
-                  void refreshModels(selectedProvider, apiUrlDraft);
+                  void refreshModels(selectedProvider, apiUrlDraftRef.current);
                 }
               }}
               placeholder={

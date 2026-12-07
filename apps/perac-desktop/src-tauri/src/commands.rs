@@ -150,19 +150,9 @@ fn build_provider(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    let settings_url = if settings.provider == kind {
-        match kind {
-            ProviderKind::Ollama => settings
-                .api_url
-                .clone()
-                .or_else(|| Some(settings.ollama_url.clone())),
-            ProviderKind::OpenAiCompat => settings.api_url.clone(),
-        }
-    } else {
-        match kind {
-            ProviderKind::Ollama => Some(settings.ollama_url.clone()),
-            ProviderKind::OpenAiCompat => None,
-        }
+    let settings_url = match kind {
+        ProviderKind::Ollama => Some(settings.ollama_url.clone()),
+        ProviderKind::OpenAiCompat => settings.api_url.clone(),
     };
 
     provider::create_provider(kind, explicit_url.or(settings_url), None)
@@ -589,11 +579,21 @@ pub fn resolve_editor_path_core(state: &AppState, rel_path: &str) -> Result<Path
     let ws = open_configured_workspace(state)?;
     let confined = ws.confine(rel_path).map_err(map_err)?;
     if confined.is_dir() {
-        let skill_rel = format!("{}/SKILL.md", rel_path.trim_end_matches(['/', '\\']));
-        if let Ok(skill_md) = ws.confine(&skill_rel)
-            && skill_md.is_file()
-        {
-            return Ok(skill_md);
+        let norm_rel = ws.rel(&confined);
+        let parts: Vec<&str> = norm_rel.split('/').filter(|s| !s.is_empty()).collect();
+        let candidates: &[&str] = match parts.as_slice() {
+            ["skills", _] => &["SKILL.md"],
+            ["plugins", _] => &["plugin.json"],
+            ["mcp", _] => &["package.json", "Cargo.toml"],
+            _ => &["SKILL.md", "plugin.json", "package.json", "Cargo.toml"],
+        };
+        for entry in candidates {
+            let entry_rel = format!("{norm_rel}/{entry}");
+            if let Ok(entry_path) = ws.confine(&entry_rel)
+                && entry_path.is_file()
+            {
+                return Ok(entry_path);
+            }
         }
     }
     if !confined.exists() {

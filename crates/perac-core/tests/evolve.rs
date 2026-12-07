@@ -4,7 +4,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use chrono::{Duration, Utc};
-use perac_core::evolve::{self, GapMineOptions, ProposalKind, ProposeOptions};
+use perac_core::evolve::{
+    self, EvolutionProposal, GapMineOptions, ProposalKind, ProposalMetrics, ProposeOptions,
+};
 use perac_core::harness::HarnessKind;
 use perac_core::provider::{GenerateRequest, LlmProvider};
 use perac_core::usage::UsageSource;
@@ -319,11 +321,11 @@ fn propose_detects_collision_and_routing_miss_and_proves_improvement_offline_and
         .iter()
         .filter(|p| p.kind == ProposalKind::CreateEvalTask)
         .collect();
-    assert_eq!(eval_tasks.len(), 3);
+    // `auth-audit` and `query-audit` declare `evals: none`, so only unwaived `changelog-gen` gets a task.
+    assert_eq!(eval_tasks.len(), 1);
+    assert_eq!(eval_tasks[0].asset_path, "skills/changelog-gen");
     assert!(
-        eval_tasks
-            .iter()
-            .all(|p| p.verified_improvement && p.target_file.starts_with("evals/tasks/"))
+        eval_tasks[0].verified_improvement && eval_tasks[0].target_file.starts_with("evals/tasks/")
     );
 
     let route_cases: Vec<_> = offline_plan
@@ -514,7 +516,8 @@ fn apply_is_dry_run_by_default_and_rollback_restores_exact_workspace_state() {
         "task problems: {:?}",
         task_set.problems
     );
-    assert_eq!(task_set.tasks.len(), 3);
+    assert_eq!(task_set.tasks.len(), 1);
+    assert_eq!(task_set.tasks[0].asset, "skills/changelog-gen");
 
     let hist = evolve::history(&ws).unwrap();
     assert_eq!(hist.len(), 1);
@@ -628,4 +631,294 @@ fn evolve_handles_agents_same_name_evals_duplicate_routes_and_newest_first_histo
     assert!(suite.problems.is_empty());
     assert_eq!(suite.cases.len(), 2);
     assert_eq!(route::run_lexical(&ws, &suite).accuracy, 1.0);
+}
+
+fn dummy_proposal(
+    id: &str,
+    kind: ProposalKind,
+    asset_path: &str,
+    target_file: &str,
+    after_text: &str,
+) -> EvolutionProposal {
+    EvolutionProposal {
+        id: id.to_string(),
+        kind,
+        asset_path: asset_path.to_string(),
+        target_file: target_file.to_string(),
+        title: format!("Test {id}"),
+        rationale: "Test proposal".to_string(),
+        before_text: None,
+        after_text: after_text.to_string(),
+        metrics: ProposalMetrics {
+            before_accuracy: None,
+            after_accuracy: None,
+            before_collisions: 0,
+            after_collisions: 0,
+        },
+        verified_improvement: true,
+    }
+}
+
+#[test]
+fn apply_rejects_out_of_scope_targets_and_invalid_route_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    write_skill(
+        root,
+        "alpha",
+        "Use when refactoring alpha modules cleanly.",
+        true,
+        "# Alpha\n\nRefactor alpha.",
+    );
+    fs::write(root.join("README.md"), "# Workspace README\n").unwrap();
+    fs::write(
+        root.join("INDEX.md"),
+        "| Type | Name | Path | What it's for | Harnesses | Status |\n\
+         | --- | --- | --- | --- | --- | --- |\n\
+         | skill | alpha | skills/alpha | Use when refactoring alpha modules cleanly. | — | active |\n",
+    )
+    .unwrap();
+
+    let ws = Workspace::open(root.to_path_buf()).unwrap();
+
+    // 1. CreateEvalTask targeting hooks/pre-commit, _template.md, or nested subdirs must fail without touching disk.
+    for bad_target in [
+        "hooks/pre-commit",
+        "evals/tasks/_template.md",
+        "evals/tasks/nested/alpha.md",
+    ] {
+        let prop = dummy_proposal(
+            "bad-eval",
+            ProposalKind::CreateEvalTask,
+            "skills/alpha",
+            bad_target,
+            "---\nasset: skills/alpha\n---\n\n## Prompt\n\nHi\n\n## Pass criteria\n\n- Ok\n",
+        );
+        assert!(
+            evolve::apply(&ws, &[prop], true).is_err(),
+            "expected CreateEvalTask rejection for {bad_target}"
+        );
+    }
+    assert!(!root.join("hooks/pre-commit").exists());
+    assert!(!root.join(".perac-evolution").exists());
+
+    // 2. AddRouteCases targeting INDEX.md, _template.md, or non-route lines must fail.
+    for (target, body) in [
+        ("INDEX.md", "- Refactor alpha -> skills/alpha"),
+        (
+            "evals/routes/_template.md",
+            "- Refactor alpha -> skills/alpha",
+        ),
+        ("evals/routes/evolved.md", "arbitrary prose without bullet"),
+        ("evals/routes/evolved.md", "- missing arrow target"),
+        ("evals/routes/evolved.md", "- -> skills/alpha"),
+        ("evals/routes/evolved.md", "- bad target -> plugins/alpha"),
+        ("evals/routes/evolved.md", "   \n  "),
+    ] {
+        let prop = dummy_proposal(
+            "bad-route",
+            ProposalKind::AddRouteCases,
+            "skills/alpha",
+            target,
+            body,
+        );
+        assert!(
+            evolve::apply(&ws, &[prop], true).is_err(),
+            "expected AddRouteCases rejection for target={target} body={body:?}"
+        );
+    }
+    assert!(!root.join("evals/routes/evolved.md").exists());
+
+    // 3. RewriteDescription targeting README.md, INDEX.md, or mismatched asset_path must fail.
+    for (asset_path, target) in [
+        ("skills/alpha", "README.md"),
+        ("skills/alpha", "INDEX.md"),
+        ("skills/other", "skills/alpha/SKILL.md"),
+        ("agents/alpha.md", "skills/alpha/SKILL.md"),
+    ] {
+        let prop = dummy_proposal(
+            "bad-rewrite",
+            ProposalKind::RewriteDescription,
+            asset_path,
+            target,
+            "Use when safely refactoring alpha modules.",
+        );
+        assert!(
+            evolve::apply(&ws, &[prop], true).is_err(),
+            "expected RewriteDescription rejection for asset_path={asset_path} target={target}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("README.md")).unwrap(),
+        "# Workspace README\n"
+    );
+
+    // 4. Valid Unicode arrow route line under evals/routes/<kebab>.md is accepted.
+    let valid_unicode = dummy_proposal(
+        "ok-route",
+        ProposalKind::AddRouteCases,
+        "skills/alpha",
+        "evals/routes/evolved.md",
+        "- Refactor alpha module → skills/alpha",
+    );
+    let applied = evolve::apply(&ws, &[valid_unicode], true).unwrap();
+    assert!(applied.apply);
+    assert!(root.join("evals/routes/evolved.md").is_file());
+}
+
+#[test]
+fn rollback_rejects_out_of_order_overlap_and_succeeds_in_reverse_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    write_skill(
+        root,
+        "alpha",
+        "Use when handling alpha tasks.",
+        true,
+        "# Alpha\n\nAlpha body.",
+    );
+    write_skill(
+        root,
+        "beta",
+        "Use when handling beta tasks.",
+        true,
+        "# Beta\n\nBeta body.",
+    );
+
+    let orig_index = "\
+| Type  | Name  | Path         | What it's for                  | Harnesses | Status |
+| ----- | ----- | ------------ | ------------------------------ | --------- | ------ |
+| skill | alpha | skills/alpha | Use when handling alpha tasks. | —         | active |
+| skill | beta  | skills/beta  | Use when handling beta tasks.  | —         | active |
+";
+    fs::write(root.join("INDEX.md"), orig_index).unwrap();
+    let orig_alpha = fs::read_to_string(root.join("skills/alpha/SKILL.md")).unwrap();
+    let orig_beta = fs::read_to_string(root.join("skills/beta/SKILL.md")).unwrap();
+
+    let ws = Workspace::open(root.to_path_buf()).unwrap();
+
+    // Evolution A touches skills/alpha/SKILL.md and INDEX.md.
+    let prop_a = dummy_proposal(
+        "rewrite-skill-alpha",
+        ProposalKind::RewriteDescription,
+        "skills/alpha",
+        "skills/alpha/SKILL.md",
+        "Use when handling specialized alpha AST rewrites.",
+    );
+    let rep_a = evolve::apply(&ws, &[prop_a], true).unwrap();
+    let id_a = rep_a.record_id.expect("id_a");
+    let index_after_a = fs::read_to_string(root.join("INDEX.md")).unwrap();
+
+    // Evolution B touches skills/beta/SKILL.md and INDEX.md (overlapping on INDEX.md).
+    let prop_b = dummy_proposal(
+        "rewrite-skill-beta",
+        ProposalKind::RewriteDescription,
+        "skills/beta",
+        "skills/beta/SKILL.md",
+        "Use when handling specialized beta schema checks.",
+    );
+    let rep_b = evolve::apply(&ws, &[prop_b], true).unwrap();
+    let id_b = rep_b.record_id.expect("id_b");
+    let index_after_b = fs::read_to_string(root.join("INDEX.md")).unwrap();
+
+    // Rolling back A while B is still active must fail (both dry-run and apply) and name B!
+    let dry_err =
+        evolve::rollback(&ws, &id_a, false).expect_err("dry-run out-of-order rollback must fail");
+    assert!(
+        dry_err.to_string().contains(&id_b),
+        "expected error naming {id_b}, got: {dry_err}"
+    );
+    let apply_err =
+        evolve::rollback(&ws, &id_a, true).expect_err("apply out-of-order rollback must fail");
+    assert!(
+        apply_err.to_string().contains(&id_b),
+        "expected error naming {id_b}, got: {apply_err}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("INDEX.md")).unwrap(),
+        index_after_b
+    );
+
+    // Rolling back B first succeeds and restores INDEX.md to post-A state.
+    let rb_b = evolve::rollback(&ws, &id_b, true).unwrap();
+    assert!(rb_b.apply);
+    assert_eq!(
+        fs::read_to_string(root.join("skills/beta/SKILL.md")).unwrap(),
+        orig_beta
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("INDEX.md")).unwrap(),
+        index_after_a
+    );
+
+    // Now rolling back A succeeds cleanly and restores exact original workspace state.
+    let rb_a = evolve::rollback(&ws, &id_a, true).unwrap();
+    assert!(rb_a.apply);
+    assert_eq!(
+        fs::read_to_string(root.join("skills/alpha/SKILL.md")).unwrap(),
+        orig_alpha
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("INDEX.md")).unwrap(),
+        orig_index
+    );
+}
+
+#[test]
+fn offline_rewrite_prioritizes_asset_body_over_missed_prompt_phrasing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    write_skill(
+        root,
+        "pg-vacuum",
+        "Use when inspecting database tables for maintenance issues.",
+        true,
+        "# PG Vacuum\n\n## Autovacuum Freeze & Dead Tuples\n\nTune postgres autovacuum thresholds, dead tuples, and bloat recovery.",
+    );
+    write_skill(
+        root,
+        "pg-backup",
+        "Use when inspecting database tables for backup issues.",
+        true,
+        "# PG Backup\n\n## WAL Archiving & PITR\n\nConfigure pg_basebackup snapshots and point-in-time recovery.",
+    );
+    fs::write(
+        root.join("INDEX.md"),
+        "| Type | Name | Path | What it's for | Harnesses | Status |\n\
+         | --- | --- | --- | --- | --- | --- |\n\
+         | skill | pg-vacuum | skills/pg-vacuum | Use when inspecting database tables for maintenance issues. | — | active |\n\
+         | skill | pg-backup | skills/pg-backup | Use when inspecting database tables for backup issues. | — | active |\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("evals/routes")).unwrap();
+    fs::write(
+        root.join("evals/routes/core.md"),
+        "- Reclaim storage bloat from dead tuples during autovacuum -> skills/pg-vacuum\n\
+         - Configure WAL archiving snapshots for recovery -> skills/pg-backup\n",
+    )
+    .unwrap();
+
+    let ws = Workspace::open(root.to_path_buf()).unwrap();
+    let plan = evolve::propose(&ws, &ProposeOptions::default(), None).unwrap();
+    let vacuum_rewrite = plan
+        .proposals
+        .iter()
+        .find(|p| p.kind == ProposalKind::RewriteDescription && p.asset_path == "skills/pg-vacuum")
+        .expect("expected RewriteDescription for skills/pg-vacuum");
+
+    let lower = vacuum_rewrite.after_text.to_ascii_lowercase();
+    // Heading/body terms ("autovacuum", "freeze", "dead", "tuples", "postgres") must appear ahead of prompt-only words like "reclaim".
+    assert!(
+        lower.contains("autovacuum") && lower.contains("freeze"),
+        "expected domain heading terms in rewrite: {}",
+        vacuum_rewrite.after_text
+    );
+    assert!(
+        !lower.contains("reclaim"),
+        "rewrite should prioritize asset headings/body over missed prompt phrasing: {}",
+        vacuum_rewrite.after_text
+    );
 }

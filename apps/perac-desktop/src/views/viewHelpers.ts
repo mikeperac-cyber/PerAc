@@ -313,6 +313,29 @@ export function formatUtcDay(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
+export type ScaffoldableAssetType = "skill" | "agent" | "plugin";
+
+/**
+ * Updates the `+ New Asset` modal description when switching asset types so plugins
+ * do not keep the `"Use when "` placeholder prefix, while skills and agents restore it
+ * when the field is blank.
+ */
+export function nextNewAssetDescription(
+  currentDescription: string,
+  nextAssetType: ScaffoldableAssetType,
+): string {
+  if (nextAssetType === "plugin" && currentDescription === "Use when ") {
+    return "";
+  }
+  if (
+    (nextAssetType === "skill" || nextAssetType === "agent") &&
+    currentDescription.trim() === ""
+  ) {
+    return "Use when ";
+  }
+  return currentDescription;
+}
+
 export interface SingleFlightRunner<TArg = void> {
   trigger: (arg?: TArg) => Promise<void>;
   isInFlight: () => boolean;

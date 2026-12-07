@@ -10,6 +10,7 @@ import {
   groupPruneCards,
   healthScoreTone,
   isPruneScanStale,
+  nextNewAssetDescription,
   parseStaleDaysDraft,
   sortConfusionPairs,
   type CommandItem,
@@ -448,5 +449,19 @@ describe("formatProviderError", () => {
     );
     expect(unreachable.headline).toContain("unreachable");
     expect(unreachable.hint).toContain("LM Studio");
+  });
+});
+
+describe("nextNewAssetDescription", () => {
+  it("clears default Use when prefix for plugins and restores it for skills/agents when blank", () => {
+    expect(nextNewAssetDescription("Use when ", "plugin")).toBe("");
+    expect(nextNewAssetDescription("", "skill")).toBe("Use when ");
+    expect(nextNewAssetDescription("   ", "agent")).toBe("Use when ");
+    expect(
+      nextNewAssetDescription("Use when auditing SQL migrations.", "plugin"),
+    ).toBe("Use when auditing SQL migrations.");
+    expect(nextNewAssetDescription("Custom plugin desc", "skill")).toBe(
+      "Custom plugin desc",
+    );
   });
 });

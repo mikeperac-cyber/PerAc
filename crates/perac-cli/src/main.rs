@@ -630,6 +630,11 @@ struct InitJson<'a> {
 }
 
 fn run_init(explicit_ws: Option<&Path>, json: bool, args: InitArgs) -> Result<(), CliError> {
+    if args.profile.is_some() && args.plugin.is_some() {
+        return Err(CliError::Usage(
+            "--profile and --plugin are mutually exclusive — choose one".to_string(),
+        ));
+    }
     let (targets, base_overrides) = resolve_targets_and_bases(&args.targets, args.dest.as_deref())?;
     let ws_root = Workspace::resolve_default(explicit_ws.map(Path::to_path_buf));
     let (ws, init_res) = starter::init_workspace_detailed(&ws_root, args.starter)?;
@@ -642,7 +647,7 @@ fn run_init(explicit_ws: Option<&Path>, json: bool, args: InitArgs) -> Result<()
             targets: targets.clone(),
             base_overrides: base_overrides.clone(),
             profile: args.profile.clone(),
-            plugin: None,
+            plugin: args.plugin.clone(),
             mcp_servers: vec![mcp_spec],
             force: false,
             apply: args.apply,

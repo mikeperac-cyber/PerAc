@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::fs;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -11,10 +10,7 @@ use crate::plugins::{self, normalize_and_validate_entry};
 use crate::prune::{self, PruneCard, PruneVerdict};
 use crate::route;
 use crate::usage::{self, UsageOptions, UsageSource};
-use crate::{
-    AssetType, BudgetItem, Catalog, IndexTable, PeracError, Status, Workspace, parse_frontmatter,
-    text,
-};
+use crate::{AssetType, BudgetItem, Catalog, IndexTable, PeracError, Status, Workspace, text};
 
 const DEFAULT_BUDGET_LIMIT: usize = 1500;
 const COLLISION_THRESHOLD: f64 = 0.5;
@@ -417,6 +413,7 @@ fn score_wiring(per_harness: &[HarnessHealth], actions: &mut Vec<GuidedAction>) 
     let score = 25usize.saturating_sub(deduction) as u8;
 
     if dangling > 0 || drifted > 0 {
+        let auto_fixable = dangling > 0;
         actions.push(GuidedAction {
             id: "repair-harnesses:broken".to_string(),
             priority: ActionPriority::Critical,
@@ -425,8 +422,12 @@ fn score_wiring(per_harness: &[HarnessHealth], actions: &mut Vec<GuidedAction>) 
             title: "Repair dangling or drifted harness links".to_string(),
             reason: format!("{dangling} dangling and {drifted} drifted asset(s) across harnesses"),
             target_asset: None,
-            cli_command: "perac doctor --fix --apply".to_string(),
-            auto_fixable: dangling > 0,
+            cli_command: if auto_fixable {
+                "perac doctor --fix --apply".to_string()
+            } else {
+                "perac doctor".to_string()
+            },
+            auto_fixable,
         });
     }
 
@@ -445,6 +446,7 @@ fn score_wiring(per_harness: &[HarnessHealth], actions: &mut Vec<GuidedAction>) 
     }
 
     if undrifted_copies > 0 || orphan > 0 || foreign > 0 {
+        let auto_fixable = undrifted_copies > 0;
         actions.push(GuidedAction {
             id: "repair-harnesses:hygiene".to_string(),
             priority: ActionPriority::Medium,
@@ -455,8 +457,12 @@ fn score_wiring(per_harness: &[HarnessHealth], actions: &mut Vec<GuidedAction>) 
                 "{undrifted_copies} copy/copies, {orphan} orphan(s), {foreign} foreign link(s)"
             ),
             target_asset: None,
-            cli_command: "perac doctor --fix --apply".to_string(),
-            auto_fixable: undrifted_copies > 0,
+            cli_command: if auto_fixable {
+                "perac doctor --fix --apply".to_string()
+            } else {
+                "perac doctor".to_string()
+            },
+            auto_fixable,
         });
     }
 
@@ -674,7 +680,7 @@ fn score_eval_proof(
             .iter()
             .any(|r| r.asset == key || r.asset == item.path);
         let has_task = tasks.iter().any(|t| t.asset == key || t.asset == item.path);
-        let is_waived = is_asset_waived(ws, item.asset_type, &item.name);
+        let is_waived = evals::is_asset_waived(ws, item.asset_type, &item.name);
 
         if has_result {
             backed_count += 1;
@@ -838,16 +844,6 @@ fn task_has_recorded_result(task: &EvalTask, results: &[EvalResultSummary]) -> b
         res.task == task.name
             || (res.recorded.is_empty() && res.task.starts_with(&format!("{}-", task.name)))
     })
-}
-
-fn is_asset_waived(ws: &Workspace, asset_type: AssetType, name: &str) -> bool {
-    let entry_rel = Catalog::entry_of(asset_type, name);
-    ws.confine(&entry_rel)
-        .ok()
-        .and_then(|p| fs::read_to_string(p).ok())
-        .and_then(|text| parse_frontmatter(&text))
-        .and_then(|fm| fm.get("evals").cloned())
-        .is_some_and(|val| val.trim().eq_ignore_ascii_case("none"))
 }
 
 fn extract_asset_from_message(msg: &str) -> Option<String> {

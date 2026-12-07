@@ -202,7 +202,7 @@ pub fn run_model(
     Ok(score_report(router, &suite.cases, chosen))
 }
 
-fn split_last_arrow(body: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_last_arrow(body: &str) -> Option<(&str, &str)> {
     let ascii_idx = body.rfind("->");
     let unicode_idx = body.rfind('→');
     match (ascii_idx, unicode_idx) {
@@ -214,7 +214,7 @@ fn split_last_arrow(body: &str) -> Option<(&str, &str)> {
     }
 }
 
-fn parse_route_target(target: &str) -> Option<(AssetType, &str)> {
+pub(crate) fn parse_route_target(target: &str) -> Option<(AssetType, &str)> {
     let (prefix, name) = target.split_once('/')?;
     if !Catalog::is_valid_name(name) {
         return None;

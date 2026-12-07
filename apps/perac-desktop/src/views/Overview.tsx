@@ -266,6 +266,18 @@ export function OverviewView({
   function renderGuidedActionButton(action: GuidedAction) {
     switch (action.kind) {
       case "repair-harnesses":
+        if (!action.auto_fixable) {
+          return (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={busyAction !== null}
+              onClick={() => void handleRepair(null, false)}
+            >
+              {busyAction === "repair-all-dry" ? "Checking…" : "Preview Doctor"}
+            </button>
+          );
+        }
         return (
           <button
             type="button"
@@ -277,6 +289,18 @@ export function OverviewView({
           </button>
         );
       case "sync-harnesses":
+        if (action.id === "sync-harnesses:initial") {
+          return (
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={busyAction !== null}
+              onClick={() => void handleSync(null, false)}
+            >
+              {busyAction === "sync-all-dry" ? "Previewing…" : "Preview Sync"}
+            </button>
+          );
+        }
         return (
           <button
             type="button"

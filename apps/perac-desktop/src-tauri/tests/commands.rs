@@ -541,7 +541,7 @@ fn evolution_propose_apply_history_rollback_and_gap_mining_work() {
     let state = make_test_state(dir.path(), ws_root.clone());
     init_workspace_core(&state, &ws_root.to_string_lossy(), true).unwrap();
 
-    // Scaffold a skill without evals or route cases so offline propose emits concrete proposals.
+    // Scaffold an unwaived skill without evals or route cases so offline propose emits CreateEvalTask.
     create_asset_core(
         &state,
         AssetType::Skill,
@@ -551,6 +551,9 @@ fn evolution_propose_apply_history_rollback_and_gap_mining_work() {
         false,
     )
     .unwrap();
+    let deploy_skill_md = ws_root.join("skills/deploy-helper/SKILL.md");
+    let deploy_text = fs::read_to_string(&deploy_skill_md).unwrap();
+    fs::write(&deploy_skill_md, deploy_text.replace("evals: none\n", "")).unwrap();
 
     let plan = propose_evolution_core(&state, None, None, None, None, Some(50)).unwrap();
     assert_eq!(plan.provider, "offline");
@@ -561,6 +564,13 @@ fn evolution_propose_apply_history_rollback_and_gap_mining_work() {
                 && p.asset_path == "skills/deploy-helper"),
         "expected CreateEvalTask proposal for deploy-helper, got: {:?}",
         plan.proposals
+    );
+    assert!(
+        !plan
+            .proposals
+            .iter()
+            .any(|p| p.kind == ProposalKind::CreateEvalTask && p.asset_path == "skills/simplify"),
+        "waived skill (evals: none) must not receive CreateEvalTask"
     );
 
     let deploy_proposals: Vec<_> = plan
@@ -853,4 +863,128 @@ fn build_editor_invocation_treats_quoted_empty_as_none() {
     assert!(build_editor_invocation(Some("''"), &confined).is_none());
     assert!(build_editor_invocation(Some(r#"  "" --wait  "#), &confined).is_none());
     assert!(build_editor_invocation(Some(r#""   ""#), &confined).is_none());
+}
+
+#[test]
+fn resolve_editor_path_resolves_plugin_skill_and_mcp_manifests() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws_root = dir.path().join("ws");
+    let state = make_test_state(dir.path(), ws_root.clone());
+    init_workspace_core(&state, &ws_root.to_string_lossy(), true).unwrap();
+
+    let plugin_manifest = resolve_editor_path_core(&state, "plugins/build")
+        .expect("plugins/build should resolve to plugin.json");
+    assert_eq!(
+        plugin_manifest,
+        ws_root.join("plugins").join("build").join("plugin.json")
+    );
+
+    let skill_entry = resolve_editor_path_core(&state, "skills/code-review")
+        .expect("skills/code-review should resolve to SKILL.md");
+    assert_eq!(
+        skill_entry,
+        ws_root.join("skills").join("code-review").join("SKILL.md")
+    );
+
+    fs::create_dir_all(ws_root.join("mcp/notes-pkg")).unwrap();
+    fs::write(
+        ws_root.join("mcp/notes-pkg/package.json"),
+        r#"{"name":"notes-pkg","description":"Notes MCP"}"#,
+    )
+    .unwrap();
+    let mcp_pkg = resolve_editor_path_core(&state, "mcp/notes-pkg")
+        .expect("mcp/notes-pkg should resolve to package.json");
+    assert_eq!(
+        mcp_pkg,
+        ws_root.join("mcp").join("notes-pkg").join("package.json")
+    );
+
+    fs::create_dir_all(ws_root.join("mcp/notes-rs")).unwrap();
+    fs::write(
+        ws_root.join("mcp/notes-rs/Cargo.toml"),
+        "[package]\nname = \"notes-rs\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let mcp_rs = resolve_editor_path_core(&state, "mcp/notes-rs")
+        .expect("mcp/notes-rs should resolve to Cargo.toml");
+    assert_eq!(
+        mcp_rs,
+        ws_root.join("mcp").join("notes-rs").join("Cargo.toml")
+    );
+}
+
+#[test]
+fn build_provider_routes_ollama_to_ollama_url_and_openai_to_api_url() {
+    use std::sync::{Arc, Mutex};
+
+    let dir = tempfile::tempdir().unwrap();
+    let ws_root = dir.path().join("ws");
+    let state = make_test_state(dir.path(), ws_root.clone());
+    init_workspace_core(&state, &ws_root.to_string_lossy(), true).unwrap();
+
+    let ollama_hits = Arc::new(Mutex::new(Vec::<String>::new()));
+    let openai_hits = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let ollama_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ollama_addr = ollama_listener.local_addr().unwrap();
+    let ollama_hits_c = Arc::clone(&ollama_hits);
+    let ollama_handle = thread::spawn(move || {
+        if let Ok((mut stream, _)) = ollama_listener.accept() {
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            ollama_hits_c
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&buf[..n]).into_owned());
+            let body = r#"{"models":[{"name":"ollama-local:7b"}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let openai_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let openai_addr = openai_listener.local_addr().unwrap();
+    let openai_hits_c = Arc::clone(&openai_hits);
+    let openai_handle = thread::spawn(move || {
+        if let Ok((mut stream, _)) = openai_listener.accept() {
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            openai_hits_c
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&buf[..n]).into_owned());
+            let body = r#"{"data":[{"id":"lmstudio-coder"}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let mut settings = get_settings_core(&state);
+    settings.provider = ProviderKind::Ollama;
+    settings.ollama_url = format!("http://{ollama_addr}");
+    settings.api_url = Some(format!("http://{openai_addr}/v1"));
+    save_settings_core(&state, settings).unwrap();
+
+    // When default provider is Ollama, calling with (None, None) MUST hit ollama_url, NOT api_url!
+    let ollama_models = list_provider_models_core(&state, None, None).unwrap();
+    assert_eq!(ollama_models, vec!["ollama-local:7b"]);
+    assert_eq!(ollama_hits.lock().unwrap().len(), 1);
+    assert!(ollama_hits.lock().unwrap()[0].starts_with("GET /api/tags "));
+    assert_eq!(openai_hits.lock().unwrap().len(), 0);
+
+    // Calling with Some(ProviderKind::OpenAiCompat) and api_url=None MUST fall back to settings.api_url!
+    let openai_models =
+        list_provider_models_core(&state, Some(ProviderKind::OpenAiCompat), None).unwrap();
+    assert_eq!(openai_models, vec!["lmstudio-coder"]);
+    assert_eq!(openai_hits.lock().unwrap().len(), 1);
+    assert!(openai_hits.lock().unwrap()[0].starts_with("GET /v1/models "));
+
+    ollama_handle.join().unwrap();
+    openai_handle.join().unwrap();
 }

@@ -632,7 +632,9 @@ pub fn propose(
                 break;
             }
             let route_key = route_key_for(item.asset_type, &item.name);
-            if tasked_assets.contains(&route_key) {
+            if tasked_assets.contains(&route_key)
+                || evals::is_asset_waived(ws, item.asset_type, &item.name)
+            {
                 continue;
             }
             let Some(target_file) =
@@ -796,6 +798,7 @@ pub fn apply(
     for proposal in proposals {
         let target_abs = ws.confine(&proposal.target_file)?;
         let target_rel = ws.rel(&target_abs);
+        validate_proposal_target(proposal, &target_rel)?;
 
         match proposal.kind {
             ProposalKind::RewriteDescription => {
@@ -991,6 +994,30 @@ pub fn rollback(ws: &Workspace, id: &str, apply: bool) -> Result<RollbackReport,
     if record.rolled_back {
         return Err(PeracError::Validation(format!(
             "evolution record \"{id}\" has already been rolled back"
+        )));
+    }
+
+    let target_paths: HashSet<&str> = record.files_touched.iter().map(String::as_str).collect();
+    let all_history = history(ws)?;
+    let target_pos = all_history
+        .iter()
+        .position(|r| r.id == record.id)
+        .ok_or_else(|| PeracError::Validation(format!("evolution record \"{id}\" not found")))?;
+    let blocking: Vec<String> = all_history[..target_pos]
+        .iter()
+        .filter(|other| {
+            !other.rolled_back
+                && other
+                    .files_touched
+                    .iter()
+                    .any(|p| target_paths.contains(p.as_str()))
+        })
+        .map(|other| other.id.clone())
+        .collect();
+    if !blocking.is_empty() {
+        return Err(PeracError::Validation(format!(
+            "cannot roll back \"{id}\" while newer active evolution(s) {} touched overlapping file(s) — roll back newer evolution(s) first",
+            blocking.join(", ")
         )));
     }
 
@@ -1462,9 +1489,6 @@ fn extract_distinctive_surface_terms(
         }
     };
 
-    for prompt in missed_prompts {
-        push_from_text(prompt);
-    }
     for heading in extract_markdown_headings(body) {
         push_from_text(&heading);
     }
@@ -1483,6 +1507,10 @@ fn extract_distinctive_surface_terms(
     }
 
     push_from_text(&asset_name.replace('-', " "));
+
+    for prompt in missed_prompts {
+        push_from_text(prompt);
+    }
     terms
 }
 
@@ -2021,6 +2049,107 @@ fn format_rewrite_rationale(
 // ---------------------------------------------------------------------------
 // Apply, snapshot, history & rollback helpers
 // ---------------------------------------------------------------------------
+
+fn validate_proposal_target(
+    proposal: &EvolutionProposal,
+    target_rel: &str,
+) -> Result<(), PeracError> {
+    let parts: Vec<&str> = target_rel.split('/').collect();
+    match proposal.kind {
+        ProposalKind::RewriteDescription => {
+            let valid = match parts.as_slice() {
+                ["skills", name, "SKILL.md"] if Catalog::is_valid_name(name) => {
+                    proposal.asset_path == format!("skills/{name}")
+                }
+                ["agents", file] => file
+                    .strip_suffix(".md")
+                    .filter(|stem| Catalog::is_valid_name(stem))
+                    .is_some_and(|stem| {
+                        proposal.asset_path == target_rel
+                            || proposal.asset_path == format!("agents/{stem}")
+                    }),
+                _ => false,
+            };
+            if !valid {
+                return Err(PeracError::Validation(format!(
+                    "proposal {} RewriteDescription target \"{target_rel}\" must match skills/<name>/SKILL.md or agents/<name>.md for asset \"{}\"",
+                    proposal.id, proposal.asset_path
+                )));
+            }
+        }
+        ProposalKind::CreateEvalTask => {
+            let valid = matches!(
+                parts.as_slice(),
+                ["evals", "tasks", file]
+                    if file.strip_suffix(".md").is_some_and(Catalog::is_valid_name)
+            );
+            if !valid {
+                return Err(PeracError::Validation(format!(
+                    "proposal {} CreateEvalTask target \"{target_rel}\" must be a top-level evals/tasks/<kebab-name>.md file",
+                    proposal.id
+                )));
+            }
+        }
+        ProposalKind::AddRouteCases => {
+            let valid_path = matches!(
+                parts.as_slice(),
+                ["evals", "routes", file]
+                    if file.strip_suffix(".md").is_some_and(Catalog::is_valid_name)
+            );
+            if !valid_path {
+                return Err(PeracError::Validation(format!(
+                    "proposal {} AddRouteCases target \"{target_rel}\" must be a top-level evals/routes/<kebab-name>.md file",
+                    proposal.id
+                )));
+            }
+            validate_route_cases_content(&proposal.id, &proposal.after_text)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_route_cases_content(proposal_id: &str, after_text: &str) -> Result<(), PeracError> {
+    let normalized = after_text.replace("\r\n", "\n");
+    let mut count = 0usize;
+    for (idx, raw_line) in normalized.lines().enumerate() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(body) = trimmed.strip_prefix("- ").map(str::trim) else {
+            return Err(PeracError::Validation(format!(
+                "proposal {proposal_id} route line {} must start with \"- <prompt> -> (skills|agents)/<name>\"",
+                idx + 1
+            )));
+        };
+        let Some((prompt_raw, target_raw)) = route::split_last_arrow(body) else {
+            return Err(PeracError::Validation(format!(
+                "proposal {proposal_id} route line {} is missing \"->\" or \"→\" target",
+                idx + 1
+            )));
+        };
+        if prompt_raw.trim().is_empty() {
+            return Err(PeracError::Validation(format!(
+                "proposal {proposal_id} route line {} has empty prompt",
+                idx + 1
+            )));
+        }
+        let target = target_raw.trim();
+        if route::parse_route_target(target).is_none() {
+            return Err(PeracError::Validation(format!(
+                "proposal {proposal_id} route line {} has invalid target \"{target}\" — expected skills/<name> or agents/<name>",
+                idx + 1
+            )));
+        }
+        count += 1;
+    }
+    if count == 0 {
+        return Err(PeracError::Validation(format!(
+            "proposal {proposal_id} has no route cases"
+        )));
+    }
+    Ok(())
+}
 
 fn load_staged_or_disk(
     ws: &Workspace,

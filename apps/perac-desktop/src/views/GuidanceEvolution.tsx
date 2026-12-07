@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   applyEvolution,
   createAsset,
@@ -69,6 +69,9 @@ export function GuidanceEvolutionView({
       ? (apiUrl ?? "http://127.0.0.1:1234/v1")
       : ollamaUrl,
   );
+  const providerUrlDraftRef = useRef(providerUrlDraft);
+  providerUrlDraftRef.current = providerUrlDraft;
+  const modelsReqIdRef = useRef(0);
   const [models, setModels] = useState<string[]>([]);
   const [selectedModel, setSelectedModel] = useState("");
   const [loadingModels, setLoadingModels] = useState(false);
@@ -105,12 +108,13 @@ export function GuidanceEvolutionView({
   >({});
 
   useEffect(() => {
-    setSelectedProvider(defaultProvider);
-    setProviderUrlDraft(
+    const nextUrl =
       defaultProvider === "openai-compat"
         ? (apiUrl ?? "http://127.0.0.1:1234/v1")
-        : ollamaUrl,
-    );
+        : ollamaUrl;
+    setSelectedProvider(defaultProvider);
+    setProviderUrlDraft(nextUrl);
+    providerUrlDraftRef.current = nextUrl;
   }, [defaultProvider, ollamaUrl, apiUrl]);
 
   const loadHistory = useCallback(async () => {
@@ -126,24 +130,33 @@ export function GuidanceEvolutionView({
   }, [onError]);
 
   const loadModels = useCallback(
-    async (provider: ProviderKind, customUrl: string) => {
+    async (provider: ProviderKind, customUrl?: string) => {
+      const reqId = ++modelsReqIdRef.current;
       setLoadingModels(true);
       setProviderError(null);
       try {
-        const trimmedUrl = customUrl.trim();
+        const trimmedUrl = (customUrl ?? providerUrlDraftRef.current).trim();
         const list = await listProviderModels({
           provider,
           apiUrl: trimmedUrl ? trimmedUrl : undefined,
         });
+        if (reqId !== modelsReqIdRef.current) {
+          return;
+        }
         setModels(list);
         setSelectedModel((prev) =>
           prev && list.includes(prev) ? prev : (list[0] ?? ""),
         );
       } catch (err) {
+        if (reqId !== modelsReqIdRef.current) {
+          return;
+        }
         setModels([]);
         setProviderError(formatProviderError(err, provider));
       } finally {
-        setLoadingModels(false);
+        if (reqId === modelsReqIdRef.current) {
+          setLoadingModels(false);
+        }
       }
     },
     [],
@@ -155,9 +168,9 @@ export function GuidanceEvolutionView({
 
   useEffect(() => {
     if (evoMode === "llm") {
-      void loadModels(selectedProvider, providerUrlDraft);
+      void loadModels(selectedProvider, providerUrlDraftRef.current);
     }
-  }, [evoMode, selectedProvider, providerUrlDraft, loadModels]);
+  }, [evoMode, selectedProvider, ollamaUrl, apiUrl, loadModels]);
 
   async function handleOpenPath(relPath: string) {
     setOpeningPath(relPath);
@@ -258,6 +271,8 @@ export function GuidanceEvolutionView({
       const report = await applyEvolution(selectedProposals, apply);
       setApplyReport(report);
       if (apply) {
+        setPlan(null);
+        setSelectedIds(new Set());
         await Promise.all([loadHistory(), onRefresh()]);
       }
     } catch (err) {
@@ -276,6 +291,8 @@ export function GuidanceEvolutionView({
       const report = await rollbackEvolution(id, apply);
       setRollbackReport(report);
       if (apply) {
+        setPlan(null);
+        setSelectedIds(new Set());
         await Promise.all([loadHistory(), onRefresh()]);
       }
     } catch (err) {
@@ -511,7 +528,12 @@ export function GuidanceEvolutionView({
               <button
                 type="button"
                 className={`btn btn-sm ${evoMode === "offline" ? "btn-primary" : ""}`}
-                onClick={() => setEvoMode("offline")}
+                onClick={() => {
+                  modelsReqIdRef.current += 1;
+                  setLoadingModels(false);
+                  setProviderError(null);
+                  setEvoMode("offline");
+                }}
               >
                 Offline
               </button>
@@ -547,12 +569,13 @@ export function GuidanceEvolutionView({
                 disabled={proposing}
                 onChange={(e) => {
                   const nextProv = e.target.value as ProviderKind;
-                  setSelectedProvider(nextProv);
-                  setProviderUrlDraft(
+                  const nextUrl =
                     nextProv === "openai-compat"
                       ? (apiUrl ?? "http://127.0.0.1:1234/v1")
-                      : ollamaUrl,
-                  );
+                      : ollamaUrl;
+                  setSelectedProvider(nextProv);
+                  setProviderUrlDraft(nextUrl);
+                  providerUrlDraftRef.current = nextUrl;
                 }}
               >
                 <option value="ollama">Ollama</option>
@@ -568,7 +591,19 @@ export function GuidanceEvolutionView({
                 className="input mono"
                 value={providerUrlDraft}
                 disabled={proposing}
-                onChange={(e) => setProviderUrlDraft(e.target.value)}
+                onChange={(e) => {
+                  providerUrlDraftRef.current = e.target.value;
+                  setProviderUrlDraft(e.target.value);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void loadModels(
+                      selectedProvider,
+                      providerUrlDraftRef.current,
+                    );
+                  }
+                }}
                 placeholder={
                   selectedProvider === "openai-compat"
                     ? "http://127.0.0.1:1234/v1"
@@ -602,7 +637,7 @@ export function GuidanceEvolutionView({
                 className="btn btn-sm"
                 disabled={loadingModels || proposing}
                 onClick={() =>
-                  void loadModels(selectedProvider, providerUrlDraft)
+                  void loadModels(selectedProvider, providerUrlDraftRef.current)
                 }
               >
                 {loadingModels ? "Loading…" : "Refresh Models"}
@@ -611,7 +646,7 @@ export function GuidanceEvolutionView({
           </div>
         )}
 
-        {providerError && (
+        {evoMode === "llm" && providerError && (
           <div className="banner banner-warn ollama-banner" style={{ marginTop: 10 }}>
             <div className="ollama-banner-body">
               <strong>{providerError.headline}</strong>
@@ -621,7 +656,9 @@ export function GuidanceEvolutionView({
             <button
               type="button"
               className="btn btn-sm"
-              onClick={() => void loadModels(selectedProvider, providerUrlDraft)}
+              onClick={() =>
+                void loadModels(selectedProvider, providerUrlDraftRef.current)
+              }
             >
               Retry
             </button>

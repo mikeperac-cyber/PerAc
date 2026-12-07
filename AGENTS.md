@@ -6,9 +6,9 @@ Rules for an agent working **in** this repository.
 
 PerAc is a zero-Node Rust workspace (`edition = "2024"`, `rustc >= 1.85`) providing a local-first control plane and harness manager for personal agent tooling:
 
-- `crates/perac-core/`: pure domain library and single source of truth for workspace parsing, validation (`checks`), context budgeting (`budget`), 4-harness sync & health (`harness`, `link_state`, `sync`, `doctor`), transcript usage & pruning (`usage`, `prune`), Ollama routing & LLM-as-judge evals (`provider`, `route`, `evals`), embedded stdio MCP server (`mcp`), and starter workspace materialization (`starter`).
-- `crates/perac-cli/`: thin `perac` binary (`10` subcommands) containing only CLI parsing (`clap`), exit codes (`0` ok, `1` check/gate/runtime failure, `2` CLI usage error), and human/JSON formatting.
-- `apps/perac-desktop/`: Tauri v2 desktop application (`src-tauri/` Rust shell with tray, background filesystem watcher, and Tauri commands calling `perac-core` directly; `src/` React/TypeScript/Vite frontend with Overview, Catalogue, Routing & Evals, and Usage & Pruning views).
+- `crates/perac-core/`: pure domain library and single source of truth for workspace parsing, validation (`checks`), context budgeting (`budget`), 4-harness sync & health (`harness`, `link_state`, `sync`, `doctor`), transcript usage & pruning (`usage`, `prune`), Ollama & OpenAI-compatible routing & LLM-as-judge evals (`provider`, `route`, `evals`), health-score & workflow guidance (`guide`), self-evolution & transcript gap mining (`evolve`), plugin bundle management (`plugins`), asset scaffolding (`scaffold`), embedded stdio MCP server (`mcp`), and starter workspace materialization (`starter`).
+- `crates/perac-cli/`: thin `perac` binary (`13` subcommands) containing only CLI parsing (`clap`), exit codes (`0` ok, `1` check/gate/runtime failure, `2` CLI usage error), and human/JSON formatting.
+- `apps/perac-desktop/`: Tauri v2 desktop application (`src-tauri/` Rust shell with tray, background filesystem watcher, and Tauri commands calling `perac-core` directly; `src/` React/TypeScript/Vite frontend with Overview, Guidance & Evolution, Catalogue, Routing & Evals, and Usage & Pruning views, Command Palette, and Settings Modal).
 - `templates/starter/`: optional starter workspace bundled into `perac-core` at compile time (`crates/perac-core/build.rs`) and materialized by `perac init --starter`.
 - `docs/vision.md`: product vision and architecture specification.
 

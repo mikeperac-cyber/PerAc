@@ -839,7 +839,7 @@ fn cli_guide_and_evolve_lifecycle_and_provider_flags() {
     ]);
     assert_eq!(init_out.status.code(), Some(0), "{}", stderr_str(&init_out));
 
-    // Add a fresh skill without an eval task so `evolve` always has concrete work to propose & roll back.
+    // Add a fresh unwaived skill without an eval task so `evolve` has concrete CreateEvalTask work to propose & roll back.
     let scaffold_out = run_perac(&[
         "--workspace",
         ws_str,
@@ -855,6 +855,13 @@ fn cli_guide_and_evolve_lifecycle_and_provider_flags() {
         "{}",
         stderr_str(&scaffold_out)
     );
+    let evolve_skill_md = ws.join("skills/evolve-target/SKILL.md");
+    let evolve_skill_text = fs::read_to_string(&evolve_skill_md).unwrap();
+    fs::write(
+        &evolve_skill_md,
+        evolve_skill_text.replace("evals: none\n", ""),
+    )
+    .unwrap();
 
     // 1. `guide --json` and `guide` human output
     let guide_json_out = run_perac(&["--workspace", ws_str, "guide", "--json"]);
@@ -943,6 +950,12 @@ fn cli_guide_and_evolve_lifecycle_and_provider_flags() {
             .iter()
             .any(|p| p["id"] == json!("eval-skill-evolve-target")),
         "expected eval-skill-evolve-target in {proposals:?}"
+    );
+    assert!(
+        !proposals
+            .iter()
+            .any(|p| p["id"] == json!("eval-skill-simplify")),
+        "waived skill (evals: none) must not receive CreateEvalTask: {proposals:?}"
     );
 
     // Dry-run `evolve apply` leaves disk unchanged
@@ -1166,4 +1179,81 @@ fn cli_guide_and_evolve_lifecycle_and_provider_flags() {
     );
     let route_json = parse_stdout_json(&route_compat);
     assert_eq!(route_json["router"], json!("openai-compat:qwen-test"));
+}
+
+#[test]
+fn cli_init_supports_plugin_and_rejects_profile_plus_plugin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("workspace");
+    let ws_str = ws.to_str().unwrap();
+    let claude_dest = tmp.path().join("claude-home/.claude");
+    let claude_dest_str = claude_dest.to_str().unwrap();
+
+    // Mutually exclusive `--profile` and `--plugin` on `init` -> exit 2 before touching disk.
+    let conflict_init = run_perac(&[
+        "--workspace",
+        ws_str,
+        "init",
+        "--profile",
+        "build",
+        "--plugin",
+        "quality-guard",
+    ]);
+    assert_eq!(
+        conflict_init.status.code(),
+        Some(2),
+        "{}",
+        stderr_str(&conflict_init)
+    );
+    assert!(!ws.exists());
+
+    // `perac init --starter --plugin quality-guard --target claude --dest <tmp> --apply`
+    // links ONLY `quality-guard` skills and agents.
+    let plugin_init = run_perac(&[
+        "--workspace",
+        ws_str,
+        "init",
+        "--starter",
+        "--plugin",
+        "quality-guard",
+        "--target",
+        "claude",
+        "--dest",
+        claude_dest_str,
+        "--apply",
+    ]);
+    assert_eq!(
+        plugin_init.status.code(),
+        Some(0),
+        "init --plugin quality-guard failed:\nstdout:\n{}\nstderr:\n{}",
+        stdout_str(&plugin_init),
+        stderr_str(&plugin_init)
+    );
+
+    for expected_skill in [
+        "code-review",
+        "security-audit",
+        "test-architect",
+        "debug-reproduce",
+        "review-triage",
+    ] {
+        assert!(
+            claude_dest
+                .join("skills")
+                .join(expected_skill)
+                .join("SKILL.md")
+                .is_file(),
+            "missing quality-guard skill {expected_skill}"
+        );
+    }
+    assert!(claude_dest.join("agents/security-reviewer.md").is_file());
+
+    for excluded_skill in ["simplify", "librarian", "problem-frame"] {
+        assert!(
+            !claude_dest.join("skills").join(excluded_skill).exists(),
+            "unexpected non-plugin skill {excluded_skill} linked"
+        );
+    }
+    assert!(!claude_dest.join("agents/asset-auditor.md").exists());
+    assert!(!claude_dest.join("agents/evolution-coach.md").exists());
 }
