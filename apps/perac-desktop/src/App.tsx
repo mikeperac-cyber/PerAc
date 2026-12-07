@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   deriveHealthSnapshot,
@@ -21,6 +21,10 @@ import { CatalogueView } from "./views/Catalogue";
 import { OverviewView } from "./views/Overview";
 import { RoutingEvalsView } from "./views/RoutingEvals";
 import { UsagePruneView } from "./views/UsagePrune";
+import {
+  createSingleFlightRunner,
+  type SingleFlightRunner,
+} from "./views/viewHelpers";
 
 type NavTab = "overview" | "catalogue" | "routing" | "usage";
 
@@ -41,32 +45,67 @@ export function App() {
   const [useStarter, setUseStarter] = useState(true);
   const [initializing, setInitializing] = useState(false);
 
+  const mountedRef = useRef(true);
+  const workspaceStatusRef = useRef<WorkspaceStatus | null>(null);
+  const workspaceEpochRef = useRef(0);
+  const refreshRunnerRef = useRef<SingleFlightRunner<number | null> | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const reportError = useCallback((err: unknown) => {
     setError(formatErrorMessage(err));
   }, []);
 
   const refreshWorkspaceData = useCallback(
-    async (budgetLimitOverride?: number | null) => {
-      setRefreshing(true);
-      try {
-        const [nextSettings, nextOverview, nextCatalogue] = await Promise.all([
-          getSettings(),
-          getOverview(),
-          listCatalogue(),
-        ]);
-        setSettings(nextSettings);
-        setOverview(nextOverview);
-        setCatalogue(nextCatalogue);
-        const limit =
-          budgetLimitOverride !== undefined
-            ? budgetLimitOverride
-            : nextSettings.budgetLimit;
-        setHealth(deriveHealthSnapshot(nextOverview, limit));
-      } catch (err) {
-        reportError(err);
-      } finally {
-        setRefreshing(false);
+    (budgetLimitOverride?: number | null) => {
+      if (!refreshRunnerRef.current) {
+        refreshRunnerRef.current = createSingleFlightRunner<number | null>(
+          async (limitOverride) => {
+            const epoch = workspaceEpochRef.current;
+            setRefreshing(true);
+            try {
+              const [nextSettings, nextOverview, nextCatalogue] =
+                await Promise.all([
+                  getSettings(),
+                  getOverview(),
+                  listCatalogue(),
+                ]);
+              if (
+                !mountedRef.current ||
+                epoch !== workspaceEpochRef.current ||
+                workspaceStatusRef.current?.kind !== "ready"
+              ) {
+                return;
+              }
+              setSettings(nextSettings);
+              setOverview(nextOverview);
+              setCatalogue(nextCatalogue);
+              const limit =
+                limitOverride !== undefined
+                  ? limitOverride
+                  : nextSettings.budgetLimit;
+              setHealth(deriveHealthSnapshot(nextOverview, limit));
+            } catch (err) {
+              if (mountedRef.current && epoch === workspaceEpochRef.current) {
+                reportError(err);
+              }
+            } finally {
+              if (mountedRef.current) {
+                setRefreshing(false);
+              }
+            }
+          },
+          () =>
+            mountedRef.current &&
+            workspaceStatusRef.current?.kind === "ready",
+        );
       }
+      return refreshRunnerRef.current.trigger(budgetLimitOverride);
     },
     [reportError],
   );
@@ -83,6 +122,8 @@ export function App() {
         if (cancelled) {
           return;
         }
+        workspaceEpochRef.current += 1;
+        workspaceStatusRef.current = status;
         setWorkspaceStatus(status);
         setSettings(loadedSettings);
         if (isUninitialized(status)) {
@@ -111,8 +152,12 @@ export function App() {
     let unlisten: (() => void) | undefined;
 
     onHealthUpdated((snapshot) => {
-      if (active) {
-        setHealth(snapshot);
+      if (!active) {
+        return;
+      }
+      setHealth(snapshot);
+      if (workspaceStatusRef.current?.kind === "ready") {
+        void refreshWorkspaceData();
       }
     })
       .then((fn) => {
@@ -130,9 +175,11 @@ export function App() {
       active = false;
       unlisten?.();
     };
-  }, []);
+  }, [refreshWorkspaceData]);
 
   async function applyWorkspaceStatus(nextStatus: WorkspaceStatus) {
+    workspaceEpochRef.current += 1;
+    workspaceStatusRef.current = nextStatus;
     setWorkspaceStatus(nextStatus);
     if (isUninitialized(nextStatus)) {
       setOnboardingPath(nextStatus.suggestedPath);

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread;
 
 use perac_core::checks;
@@ -19,6 +19,27 @@ use perac_desktop::commands::{
     sync_harnesses_with_bases,
 };
 use perac_desktop::state::{AppSettings, AppState};
+
+fn link_dir_for_test(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_dir(target, link).is_ok()
+            || std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &link.to_string_lossy(),
+                    &target.to_string_lossy(),
+                ])
+                .output()
+                .is_ok_and(|o| o.status.success())
+    }
+}
 
 fn make_test_state(temp_root: &std::path::Path, ws_path: PathBuf) -> AppState {
     let settings_path = temp_root.join("config").join("settings.json");
@@ -360,4 +381,112 @@ fn overview_catalogue_eval_route_usage_settings_and_camel_case_dtos_work() {
     let models = list_ollama_models_core(&state).unwrap();
     handle.join().unwrap();
     assert_eq!(models, vec!["llama3.2:latest", "qwen2.5:7b"]);
+}
+
+#[test]
+fn import_skill_rejects_cyclic_symlink_and_allows_non_cyclic_dag() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws_root = dir.path().join("ws");
+    let state = make_test_state(dir.path(), ws_root.clone());
+    init_workspace_core(&state, &ws_root.to_string_lossy(), true).unwrap();
+
+    // 1. Cyclic directory link (`loop -> .`) must fail without leaving an orphan dir.
+    let cyclic_src = dir.path().join("cyclic-skill");
+    fs::create_dir_all(&cyclic_src).unwrap();
+    fs::write(
+        cyclic_src.join("SKILL.md"),
+        "---\nname: cyclic-skill\ndescription: Use when testing cyclic symlink detection.\nevals: none\n---\n\n# Cyclic Skill\n",
+    )
+    .unwrap();
+    assert!(
+        link_dir_for_test(&cyclic_src, &cyclic_src.join("loop")),
+        "test requires symlink or Windows junction support"
+    );
+
+    let err = import_skill_core(&state, &cyclic_src.to_string_lossy(), None)
+        .expect_err("importing a skill with a cyclic symlink must fail");
+    assert!(
+        err.to_ascii_lowercase().contains("cyclic"),
+        "expected cyclic symlink error, got: {err}"
+    );
+    assert!(
+        !ws_root.join("skills/cyclic-skill").exists(),
+        "failed cyclic import must clean up destination directory"
+    );
+
+    // 2. Legitimate non-cyclic DAG (`b/shared -> a`) must succeed without false positives.
+    let dag_src = dir.path().join("dag-skill");
+    fs::create_dir_all(dag_src.join("a")).unwrap();
+    fs::create_dir_all(dag_src.join("b")).unwrap();
+    fs::write(
+        dag_src.join("SKILL.md"),
+        "---\nname: dag-skill\ndescription: Use when testing non-cyclic DAG directory imports.\nevals: none\n---\n\n# DAG Skill\n",
+    )
+    .unwrap();
+    fs::write(dag_src.join("a/guide.md"), "# Shared Guide\n").unwrap();
+    assert!(
+        link_dir_for_test(&dag_src.join("a"), &dag_src.join("b/shared")),
+        "test requires symlink or Windows junction support"
+    );
+
+    let imported_rel = import_skill_core(&state, &dag_src.to_string_lossy(), None)
+        .expect("non-cyclic DAG skill directory should import cleanly");
+    assert_eq!(imported_rel, "skills/dag-skill");
+    assert!(ws_root.join("skills/dag-skill/a/guide.md").is_file());
+    assert!(ws_root.join("skills/dag-skill/b/shared/guide.md").is_file());
+}
+
+#[test]
+fn import_skill_cleans_up_dest_dir_when_index_is_missing_or_unwriteable() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws_root = dir.path().join("ws");
+    let state = make_test_state(dir.path(), ws_root.clone());
+    init_workspace_core(&state, &ws_root.to_string_lossy(), true).unwrap();
+
+    let src_skill = dir.path().join("orphan-check");
+    fs::create_dir_all(src_skill.join("references")).unwrap();
+    fs::write(
+        src_skill.join("SKILL.md"),
+        "---\nname: orphan-check\ndescription: Use when verifying INDEX.md rollback cleanup.\nevals: none\n---\n\n# Orphan Check\n",
+    )
+    .unwrap();
+    fs::write(src_skill.join("references/note.md"), "# Note\n").unwrap();
+
+    let index_path = ws_root.join("INDEX.md");
+    let original_index = fs::read_to_string(&index_path).unwrap();
+
+    // Case 1: Missing INDEX.md fails and leaves no directory under skills/.
+    fs::remove_file(&index_path).unwrap();
+    assert!(
+        import_skill_core(&state, &src_skill.to_string_lossy(), None).is_err(),
+        "import must fail when INDEX.md is missing"
+    );
+    assert!(
+        !ws_root.join("skills/orphan-check").exists(),
+        "skills/orphan-check must not remain after missing INDEX.md failure"
+    );
+
+    // Case 2: Read-only / unwriteable INDEX.md (post-copy save failure) cleans up dest_dir.
+    fs::write(&index_path, &original_index).unwrap();
+    let original_perms = fs::metadata(&index_path).unwrap().permissions();
+    let mut readonly_perms = original_perms.clone();
+    readonly_perms.set_readonly(true);
+    fs::set_permissions(&index_path, readonly_perms).unwrap();
+
+    let write_actually_blocked = fs::OpenOptions::new()
+        .write(true)
+        .open(&index_path)
+        .is_err();
+    if write_actually_blocked {
+        assert!(
+            import_skill_core(&state, &src_skill.to_string_lossy(), None).is_err(),
+            "import must fail when INDEX.md is unwriteable"
+        );
+        assert!(
+            !ws_root.join("skills/orphan-check").exists(),
+            "skills/orphan-check must be cleaned up when INDEX.md save fails"
+        );
+    }
+
+    fs::set_permissions(&index_path, original_perms).unwrap();
 }

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ConfusionPair, PruneCard } from "../api";
 import {
   countActionableDeprecations,
+  createSingleFlightRunner,
   formatOllamaError,
   groupPruneCards,
   isPruneScanStale,
@@ -175,5 +176,97 @@ describe("isPruneScanStale", () => {
         { days: 30, staleDays: 90 },
       ),
     ).toBe(true);
+  });
+});
+
+describe("createSingleFlightRunner", () => {
+  it("skips execution when readiness predicate is false", async () => {
+    let calls = 0;
+    const runner = createSingleFlightRunner(
+      async () => {
+        calls += 1;
+      },
+      () => false,
+    );
+
+    await runner.trigger();
+    expect(calls).toBe(0);
+    expect(runner.isInFlight()).toBe(false);
+  });
+
+  it("coalesces concurrent triggers without overlapping and runs one trailing refresh", async () => {
+    let activeCount = 0;
+    let maxConcurrent = 0;
+    let calls = 0;
+    let releaseFirst: (() => void) | undefined;
+
+    const runner = createSingleFlightRunner(
+      async () => {
+        calls += 1;
+        activeCount += 1;
+        maxConcurrent = Math.max(maxConcurrent, activeCount);
+        if (calls === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+        }
+        activeCount -= 1;
+      },
+      () => true,
+    );
+
+    const p1 = runner.trigger();
+    expect(runner.isInFlight()).toBe(true);
+    const p2 = runner.trigger();
+    const p3 = runner.trigger();
+    const p4 = runner.trigger();
+
+    expect(calls).toBe(1);
+    expect(p2).toBe(p1);
+    expect(p3).toBe(p1);
+    expect(p4).toBe(p1);
+
+    releaseFirst?.();
+    await p1;
+
+    expect(maxConcurrent).toBe(1);
+    expect(calls).toBe(2);
+    expect(runner.isInFlight()).toBe(false);
+  });
+
+  it("drops queued trailing run if readiness becomes false before completion", async () => {
+    let ready = true;
+    let calls = 0;
+    let releaseFirst: (() => void) | undefined;
+
+    const runner = createSingleFlightRunner(
+      async () => {
+        calls += 1;
+        if (calls === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+        }
+      },
+      () => ready,
+    );
+
+    const p1 = runner.trigger();
+    void runner.trigger();
+    ready = false;
+    releaseFirst?.();
+    await p1;
+
+    expect(calls).toBe(1);
+    expect(runner.isInFlight()).toBe(false);
+  });
+
+  it("clears in-flight state if task throws", async () => {
+    const runner = createSingleFlightRunner(async () => {
+      throw new Error("boom");
+    });
+
+    await expect(runner.trigger()).rejects.toThrow("boom");
+    expect(runner.isInFlight()).toBe(false);
   });
 });

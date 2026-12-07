@@ -10,6 +10,7 @@ use perac_core::sync::{self, SyncOptions};
 use perac_desktop::state::{AppSettings, AppState};
 use perac_desktop::watcher::{
     HEALTH_UPDATED_EVENT, HealthLevel, HealthSnapshot, NotificationGate, compute_health_snapshot,
+    evaluate_notification_step,
 };
 
 #[test]
@@ -184,4 +185,68 @@ fn compute_health_snapshot_classifies_ok_drift_and_error_states() {
     let err_snap = compute_health_snapshot(&reopened, &settings, base_overrides);
     assert_eq!(err_snap.level, HealthLevel::Error);
     assert!(err_snap.problems > 0);
+}
+
+#[test]
+fn evaluate_notification_step_suppresses_slow_refresh_and_mid_refresh_mutations() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::with_settings_path(
+        dir.path().join("settings.json"),
+        AppSettings {
+            workspace_path: dir.path().join("ws"),
+            ..AppSettings::default()
+        },
+    );
+    let mut gate = NotificationGate::new(Duration::from_secs(60));
+    let drift = HealthSnapshot {
+        level: HealthLevel::Drift,
+        problems: 0,
+        drifted_or_dangling: 1,
+        over_budget: false,
+        summary: "1 link drifted/dangling".to_string(),
+    };
+    let quiet_window = Duration::from_millis(40);
+
+    // 1. Quiet window active before refresh_health, then expires while refresh_health runs -> still suppressed!
+    {
+        let _guard = state.begin_mutation();
+    }
+    assert!(state.is_in_mutation_quiet_window(quiet_window));
+
+    let (_, should_notify_slow) =
+        evaluate_notification_step(&state, &mut gate, quiet_window, || {
+            std::thread::sleep(Duration::from_millis(80));
+            Some(drift.clone())
+        })
+        .expect("snapshot should be returned");
+    assert!(
+        !state.is_in_mutation_quiet_window(quiet_window),
+        "quiet window should have expired during the simulated slow refresh"
+    );
+    assert!(
+        !should_notify_slow,
+        "notification must remain suppressed when quiet window was active before slow refresh"
+    );
+
+    // 2. Mutation starts during refresh_health -> also suppressed by post-refresh check.
+    let (_, should_notify_mid) =
+        evaluate_notification_step(&state, &mut gate, quiet_window, || {
+            let _guard = state.begin_mutation();
+            Some(drift.clone())
+        })
+        .expect("snapshot should be returned");
+    assert!(
+        !should_notify_mid,
+        "notification must be suppressed when a mutation occurred during refresh"
+    );
+
+    // 3. After quiet window fully expires with no before/after mutation -> notifies normally.
+    std::thread::sleep(Duration::from_millis(80));
+    let (_, should_notify_clean) =
+        evaluate_notification_step(&state, &mut gate, quiet_window, || Some(drift.clone()))
+            .expect("snapshot should be returned");
+    assert!(
+        should_notify_clean,
+        "notification should fire once quiet window has elapsed before and after refresh"
+    );
 }

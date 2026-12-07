@@ -276,12 +276,27 @@ fn run_watcher_loop(app: AppHandle, state: AppState) {
     }
 }
 
+/// Evaluates `compute_snapshot` while sampling the mutation quiet window both before and after
+/// computation so a slow refresh cannot let the quiet window expire and emit false-positive alerts.
+pub fn evaluate_notification_step(
+    state: &AppState,
+    gate: &mut NotificationGate,
+    quiet_window: Duration,
+    compute_snapshot: impl FnOnce() -> Option<HealthSnapshot>,
+) -> Option<(HealthSnapshot, bool)> {
+    let mutating_before = state.is_in_mutation_quiet_window(quiet_window);
+    let snapshot = compute_snapshot()?;
+    let suppressed = mutating_before || state.is_in_mutation_quiet_window(quiet_window);
+    let should_notify = gate.should_notify(&snapshot, suppressed, Instant::now());
+    Some((snapshot, should_notify))
+}
+
 fn evaluate_and_notify(app: &AppHandle, state: &AppState, gate: &mut NotificationGate) {
-    let Some(snapshot) = refresh_health(app, state) else {
-        return;
-    };
-    let suppressed = state.is_in_mutation_quiet_window(MUTATION_QUIET_WINDOW);
-    if gate.should_notify(&snapshot, suppressed, Instant::now()) {
+    if let Some((snapshot, true)) =
+        evaluate_notification_step(state, gate, MUTATION_QUIET_WINDOW, || {
+            refresh_health(app, state)
+        })
+    {
         send_os_notification(app, &snapshot);
     }
 }

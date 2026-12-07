@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -416,6 +416,8 @@ pub fn import_skill_core(
         return Err(format!("skill \"{skill_rel}\" already exists in workspace"));
     }
 
+    let mut table = IndexTable::load(&ws).map_err(map_err)?;
+
     let src_canon = fs::canonicalize(src_path).map_err(map_err)?;
     let skills_root = ws.confine("skills").map_err(map_err)?;
     fs::create_dir_all(&skills_root).map_err(map_err)?;
@@ -426,7 +428,8 @@ pub fn import_skill_core(
         );
     }
 
-    if let Err(err) = copy_dir_confined(&src_canon, &src_canon, &dest_dir) {
+    let mut visited = HashSet::from([src_canon.clone()]);
+    if let Err(err) = copy_dir_confined(&src_canon, &src_canon, &dest_dir, &mut visited) {
         let _ = fs::remove_dir_all(&dest_dir);
         return Err(err);
     }
@@ -438,7 +441,6 @@ pub fn import_skill_core(
         .unwrap_or("—")
         .to_string();
 
-    let mut table = IndexTable::load(&ws).map_err(map_err)?;
     let appended = table.append_row(IndexRow {
         asset_type: AssetType::Skill.as_str().to_string(),
         name: skill_name,
@@ -447,14 +449,20 @@ pub fn import_skill_core(
         harnesses,
         status: Status::Active,
     });
-    if appended {
-        table.save(&ws).map_err(map_err)?;
+    if appended && let Err(err) = table.save(&ws).map_err(map_err) {
+        let _ = fs::remove_dir_all(&dest_dir);
+        return Err(err);
     }
 
     Ok(skill_rel)
 }
 
-fn copy_dir_confined(src_root_canon: &Path, src: &Path, dest: &Path) -> Result<(), String> {
+fn copy_dir_confined(
+    src_root_canon: &Path,
+    src: &Path,
+    dest: &Path,
+    visited: &mut HashSet<PathBuf>,
+) -> Result<(), String> {
     fs::create_dir_all(dest).map_err(map_err)?;
     let entries = fs::read_dir(src).map_err(map_err)?;
     for entry in entries {
@@ -472,17 +480,42 @@ fn copy_dir_confined(src_root_canon: &Path, src: &Path, dest: &Path) -> Result<(
                 ));
             }
             if canon.is_dir() {
-                copy_dir_confined(src_root_canon, &canon, &dest_item)?;
+                copy_subdir_confined(src_root_canon, &src_item, &canon, &dest_item, visited)?;
             } else if canon.is_file() {
                 fs::copy(&canon, &dest_item).map_err(map_err)?;
             }
         } else if file_type.is_dir() {
-            copy_dir_confined(src_root_canon, &src_item, &dest_item)?;
+            let canon = fs::canonicalize(&src_item).map_err(map_err)?;
+            if !canon.starts_with(src_root_canon) {
+                return Err(format!(
+                    "refusing to import symlink \"{}\" pointing outside source directory",
+                    src_item.display()
+                ));
+            }
+            copy_subdir_confined(src_root_canon, &src_item, &canon, &dest_item, visited)?;
         } else if file_type.is_file() {
             fs::copy(&src_item, &dest_item).map_err(map_err)?;
         }
     }
     Ok(())
+}
+
+fn copy_subdir_confined(
+    src_root_canon: &Path,
+    src_item: &Path,
+    canon_dir: &Path,
+    dest_item: &Path,
+    visited: &mut HashSet<PathBuf>,
+) -> Result<(), String> {
+    if !visited.insert(canon_dir.to_path_buf()) {
+        return Err(format!(
+            "cyclic symlink detected at \"{}\"",
+            src_item.display()
+        ));
+    }
+    let res = copy_dir_confined(src_root_canon, canon_dir, dest_item, visited);
+    visited.remove(canon_dir);
+    res
 }
 
 /// Resolves and confines a workspace-relative path for external editor opening.

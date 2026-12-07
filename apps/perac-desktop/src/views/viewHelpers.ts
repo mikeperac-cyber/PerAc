@@ -126,3 +126,61 @@ export function formatUtcDay(ms: number): string {
   }
   return new Date(ms).toISOString().slice(0, 10);
 }
+
+export interface SingleFlightRunner<TArg = void> {
+  trigger: (arg?: TArg) => Promise<void>;
+  isInFlight: () => boolean;
+}
+
+/**
+ * Coalesces overlapping async refresh triggers so at most one execution runs at a time,
+ * scheduling one trailing catch-up pass when re-triggered while already in flight.
+ */
+export function createSingleFlightRunner<TArg = void>(
+  task: (arg?: TArg) => Promise<void>,
+  canRun: () => boolean = () => true,
+): SingleFlightRunner<TArg> {
+  let activePromise: Promise<void> | null = null;
+  let inFlight = false;
+  let queued = false;
+  let queuedArg: TArg | undefined;
+
+  return {
+    isInFlight: () => inFlight,
+    trigger: (arg?: TArg) => {
+      if (!canRun()) {
+        return Promise.resolve();
+      }
+      if (inFlight) {
+        queued = true;
+        if (arg !== undefined) {
+          queuedArg = arg;
+        }
+        return activePromise ?? Promise.resolve();
+      }
+
+      inFlight = true;
+      const run = (async () => {
+        let currentArg = arg;
+        try {
+          while (canRun()) {
+            queued = false;
+            queuedArg = undefined;
+            await task(currentArg);
+            if (!queued) {
+              break;
+            }
+            currentArg = queuedArg;
+          }
+        } finally {
+          queued = false;
+          queuedArg = undefined;
+          inFlight = false;
+          activePromise = null;
+        }
+      })();
+      activePromise = run;
+      return run;
+    },
+  };
+}

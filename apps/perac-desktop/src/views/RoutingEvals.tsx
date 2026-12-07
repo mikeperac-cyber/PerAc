@@ -389,7 +389,7 @@ export function RoutingEvalsView({ ollamaUrl, onError }: RoutingEvalsProps) {
             <p className="section-subtitle">
               {loadingSuite
                 ? "Loading routing cases…"
-                : `${suite?.routeCases.length ?? 0} routing case(s) loaded from evals/routing.jsonl.`}
+                : `${suite?.routeCases.length ?? 0} routing case(s) loaded from evals/routes/*.md.`}
             </p>
           </div>
           <div className="toolbar-group">
@@ -441,7 +441,7 @@ export function RoutingEvalsView({ ollamaUrl, onError }: RoutingEvalsProps) {
         {!routeReport ? (
           <div className="empty-state">
             {suite && suite.routeCases.length === 0
-              ? "No routing cases defined in evals/routing.jsonl."
+              ? "No routing cases defined in evals/routes/*.md."
               : "Run Lexical Route (offline) or Run Ollama Route to measure routing accuracy and description confusions."}
           </div>
         ) : (
