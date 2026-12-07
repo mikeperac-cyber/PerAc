@@ -27,7 +27,7 @@ fn run_session(ws: &Workspace, requests: &[String]) -> Vec<Value> {
 }
 
 #[test]
-fn mcp_handshake_lists_five_readonly_tools_and_enforces_path_confinement() {
+fn mcp_handshake_lists_seven_readonly_tools_and_enforces_path_confinement() {
     let ws = starter_workspace();
     let requests = vec![
         json!({
@@ -121,13 +121,15 @@ fn mcp_handshake_lists_five_readonly_tools_and_enforces_path_confinement() {
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools should be an array");
-    assert_eq!(tools.len(), 5);
+    assert_eq!(tools.len(), 7);
     let expected_names = [
         "find_asset",
         "read_asset",
         "asset_budget",
         "asset_changelog",
         "check_workspace",
+        "guide_workspace",
+        "recommend_workflow",
     ];
     for expected in expected_names {
         let tool = tools
@@ -398,4 +400,181 @@ fn mcp_enforces_asset_dir_boundary_unknown_profile_and_git_changelog() {
             assert!(!commits[0]["date"].as_str().unwrap().is_empty());
         }
     }
+}
+
+#[test]
+fn mcp_guide_workspace_and_recommend_workflow_return_guidance_and_validate_args() {
+    let ws = starter_workspace();
+    let requests = vec![
+        json!({
+            "jsonrpc": "2.0",
+            "id": 100,
+            "method": "tools/call",
+            "params": {
+                "name": "guide_workspace",
+                "arguments": {}
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "tools/call",
+            "params": {
+                "name": "guide_workspace",
+                "arguments": {
+                    "budgetLimit": 100,
+                    "includeUsage": false,
+                    "staleDays": 30
+                }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 102,
+            "method": "tools/call",
+            "params": {
+                "name": "guide_workspace",
+                "arguments": { "budgetLimit": 0 }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 103,
+            "method": "tools/call",
+            "params": {
+                "name": "recommend_workflow",
+                "arguments": {
+                    "task": "review a diff and write release notes",
+                    "limit": 5
+                }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 104,
+            "method": "tools/call",
+            "params": {
+                "name": "recommend_workflow",
+                "arguments": {
+                    "task": "review a diff",
+                    "limit": 99
+                }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 105,
+            "method": "tools/call",
+            "params": {
+                "name": "recommend_workflow",
+                "arguments": {
+                    "task": "   "
+                }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 106,
+            "method": "tools/call",
+            "params": {
+                "name": "recommend_workflow",
+                "arguments": {
+                    "task": "review a diff",
+                    "limit": 0
+                }
+            }
+        })
+        .to_string(),
+    ];
+
+    let responses = run_session(&ws, &requests);
+    assert_eq!(responses.len(), 7);
+
+    // 1. guide_workspace default args
+    assert_eq!(responses[0]["id"], json!(100));
+    assert_ne!(responses[0]["result"]["isError"], json!(true));
+    let guide_text = responses[0]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("guide_workspace text");
+    let guide_json: Value = serde_json::from_str(guide_text).expect("guide_workspace JSON");
+    assert!(guide_json["health_score"].as_u64().unwrap_or(999) <= 100);
+    assert!(!guide_json["grade"].as_str().unwrap_or("").trim().is_empty());
+    assert_eq!(
+        guide_json["pillars"].as_array().map(Vec::len),
+        Some(5),
+        "expected 5 health pillars"
+    );
+    assert!(guide_json["actions"].is_array());
+    assert!(guide_json["active_assets"].as_u64().unwrap_or(0) > 0);
+    assert!(guide_json["total_tokens"].as_u64().unwrap_or(0) > 0);
+
+    // 2. guide_workspace with tight budgetLimit triggers budget action
+    assert_eq!(responses[1]["id"], json!(101));
+    assert_ne!(responses[1]["result"]["isError"], json!(true));
+    let tight_text = responses[1]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("guide_workspace tight budget text");
+    let tight_json: Value = serde_json::from_str(tight_text).unwrap();
+    let has_budget_action = tight_json["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|a| a["id"] == json!("tune-description:budget"));
+    assert!(has_budget_action, "expected tune-description:budget action");
+
+    // 3. guide_workspace rejects non-positive budgetLimit
+    assert_eq!(responses[2]["id"], json!(102));
+    assert_eq!(responses[2]["result"]["isError"], json!(true));
+
+    // 4. recommend_workflow returns ranked recommendations and workflow chain
+    assert_eq!(responses[3]["id"], json!(103));
+    assert_ne!(responses[3]["result"]["isError"], json!(true));
+    let rec_text = responses[3]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("recommend_workflow text");
+    let rec_json: Value = serde_json::from_str(rec_text).expect("recommend_workflow JSON");
+    assert_eq!(
+        rec_json["task"],
+        json!("review a diff and write release notes")
+    );
+    let recs = rec_json["recommendations"]
+        .as_array()
+        .expect("recommendations array");
+    assert!(!recs.is_empty());
+    assert!(recs.len() <= 5);
+    assert!(rec_json["recommended_plugins"].is_array());
+    let workflow = rec_json["workflow"].as_array().expect("workflow array");
+    assert!(
+        workflow.len() >= 2,
+        "expected multi-step workflow for review + release notes"
+    );
+
+    // 5. recommend_workflow clamps limit > 20 to 20
+    assert_eq!(responses[4]["id"], json!(104));
+    assert_ne!(responses[4]["result"]["isError"], json!(true));
+    let clamped_text = responses[4]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    let clamped_json: Value = serde_json::from_str(clamped_text).unwrap();
+    assert!(clamped_json["recommendations"].as_array().unwrap().len() <= 20);
+
+    // 6. recommend_workflow rejects empty/whitespace task
+    assert_eq!(responses[5]["id"], json!(105));
+    assert_eq!(responses[5]["result"]["isError"], json!(true));
+    assert!(
+        responses[5]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("task must not be empty")
+    );
+
+    // 7. recommend_workflow rejects limit < 1
+    assert_eq!(responses[6]["id"], json!(106));
+    assert_eq!(responses[6]["result"]["isError"], json!(true));
 }

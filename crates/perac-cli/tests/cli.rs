@@ -1,7 +1,9 @@
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::thread;
 
 use serde_json::{Value, json};
 
@@ -181,7 +183,7 @@ fn cli_init_starter_check_budget_sync_doctor_and_mcp_handshake() {
         stderr_str(&route_out)
     );
 
-    // 7. `perac --workspace <tmp> mcp` stdio handshake -> exact 5 tools
+    // 7. `perac --workspace <tmp> mcp` stdio handshake -> exact 7 tools
     let responses = run_mcp_session(
         &ws,
         &[
@@ -210,7 +212,7 @@ fn cli_init_starter_check_budget_sync_doctor_and_mcp_handshake() {
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 5);
+    assert_eq!(tools.len(), 7);
     let tool_names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert_eq!(
         tool_names,
@@ -220,6 +222,8 @@ fn cli_init_starter_check_budget_sync_doctor_and_mcp_handshake() {
             "asset_budget",
             "asset_changelog",
             "check_workspace",
+            "guide_workspace",
+            "recommend_workflow",
         ]
     );
 }
@@ -629,4 +633,491 @@ fn cli_init_apply_hook_mcp_empty_non_clobber_dry_run_and_eval_prune_paths() {
         .code(),
         Some(1)
     );
+
+    // Human `prune` output prints lowercase verdict labels (`keep` / `narrow` / `deprecate`)
+    let prune_human = run_perac(&["--workspace", git_ws_str, "prune", "--source", "cursor"]);
+    assert_eq!(prune_human.status.code(), Some(0));
+    let prune_stdout = stdout_str(&prune_human);
+    assert!(
+        prune_stdout.contains("keep") || prune_stdout.contains("deprecate"),
+        "expected lowercase verdict label in:\n{prune_stdout}"
+    );
+    assert!(
+        !prune_stdout.contains("Keep")
+            && !prune_stdout.contains("Narrow")
+            && !prune_stdout.contains("Deprecate"),
+        "unexpected PascalCase verdict label in:\n{prune_stdout}"
+    );
+}
+
+#[test]
+fn cli_new_scaffold_check_and_plugin_sync_flags() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("workspace");
+    let ws_str = ws.to_str().unwrap();
+
+    let init_claude = tmp.path().join("init-claude/.claude");
+    let init_out = run_perac(&[
+        "--workspace",
+        ws_str,
+        "init",
+        "--starter",
+        "--target",
+        "claude",
+        "--dest",
+        init_claude.to_str().unwrap(),
+    ]);
+    assert_eq!(init_out.status.code(), Some(0), "{}", stderr_str(&init_out));
+
+    // 1. `perac new skill my-custom --description "Use when ..." --with-eval --json` -> check passes
+    let new_skill = run_perac(&[
+        "--workspace",
+        ws_str,
+        "new",
+        "skill",
+        "my-custom",
+        "--description",
+        "Use when testing custom scaffolding.",
+        "--with-eval",
+        "--json",
+    ]);
+    assert_eq!(
+        new_skill.status.code(),
+        Some(0),
+        "{}",
+        stderr_str(&new_skill)
+    );
+    let skill_json = parse_stdout_json(&new_skill);
+    assert_eq!(skill_json["path"], json!("skills/my-custom"));
+    assert_eq!(skill_json["entry_file"], json!("skills/my-custom/SKILL.md"));
+    assert_eq!(skill_json["eval_task"], json!("evals/tasks/my-custom.md"));
+    assert_eq!(skill_json["route_file"], json!("evals/routes/custom.md"));
+    assert_eq!(skill_json["index_updated"], json!(true));
+    assert!(ws.join("skills/my-custom/SKILL.md").is_file());
+    assert!(ws.join("evals/tasks/my-custom.md").is_file());
+    assert!(ws.join("evals/routes/custom.md").is_file());
+
+    let check_after_skill = run_perac(&["--workspace", ws_str, "check", "--json"]);
+    assert_eq!(
+        check_after_skill.status.code(),
+        Some(0),
+        "{}",
+        stderr_str(&check_after_skill)
+    );
+    assert_eq!(parse_stdout_json(&check_after_skill)["ok"], json!(true));
+
+    // 2. `perac new plugin` + `sync --plugin` and mutual exclusion with `--profile`
+    let new_plugin = run_perac(&[
+        "--workspace",
+        ws_str,
+        "new",
+        "plugin",
+        "demo-pack",
+        "--description",
+        "Demo plugin bundle for sync testing.",
+        "--harnesses",
+        "claude",
+        "--json",
+    ]);
+    assert_eq!(
+        new_plugin.status.code(),
+        Some(0),
+        "{}",
+        stderr_str(&new_plugin)
+    );
+    let check_after_plugin = run_perac(&["--workspace", ws_str, "check", "--json"]);
+    assert_eq!(check_after_plugin.status.code(), Some(0));
+    assert_eq!(parse_stdout_json(&check_after_plugin)["ok"], json!(true));
+
+    // Add `skills/my-custom` to the plugin manifest and sync via `--plugin demo-pack`
+    let manifest_path = ws.join("plugins/demo-pack/plugin.json");
+    let mut manifest: Value =
+        serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    manifest["skills"] = json!(["skills/my-custom"]);
+    fs::write(
+        &manifest_path,
+        serde_json::to_string_pretty(&manifest).unwrap() + "\n",
+    )
+    .unwrap();
+
+    let plugin_dest = tmp.path().join("plugin-claude/.claude");
+    let sync_plugin = run_perac(&[
+        "--workspace",
+        ws_str,
+        "sync",
+        "--plugin",
+        "demo-pack",
+        "--target",
+        "claude",
+        "--dest",
+        plugin_dest.to_str().unwrap(),
+        "--apply",
+        "--json",
+    ]);
+    assert_eq!(
+        sync_plugin.status.code(),
+        Some(0),
+        "{}",
+        stderr_str(&sync_plugin)
+    );
+    assert!(plugin_dest.join("skills/my-custom/SKILL.md").is_file());
+    assert!(!plugin_dest.join("skills/code-review/SKILL.md").exists());
+
+    // `--profile` + `--plugin` together -> exit 2
+    let conflict_sync = run_perac(&[
+        "--workspace",
+        ws_str,
+        "sync",
+        "--profile",
+        "build",
+        "--plugin",
+        "demo",
+    ]);
+    assert_eq!(
+        conflict_sync.status.code(),
+        Some(2),
+        "{}",
+        stderr_str(&conflict_sync)
+    );
+
+    // 3. `new` rejects invalid asset type, bad name, and missing "Use when"
+    assert_eq!(
+        run_perac(&[
+            "--workspace",
+            ws_str,
+            "new",
+            "bogus",
+            "bad",
+            "--description",
+            "Use when testing."
+        ])
+        .status
+        .code(),
+        Some(2)
+    );
+    let bad_name = run_perac(&[
+        "--workspace",
+        ws_str,
+        "new",
+        "skill",
+        "Bad_Name",
+        "--description",
+        "Use when testing.",
+    ]);
+    assert_ne!(bad_name.status.code(), Some(0));
+    assert!(stderr_str(&bad_name).contains("invalid skill name"));
+
+    let bad_desc = run_perac(&[
+        "--workspace",
+        ws_str,
+        "new",
+        "skill",
+        "missing-prefix",
+        "--description",
+        "Does not start with trigger prefix.",
+    ]);
+    assert_ne!(bad_desc.status.code(), Some(0));
+    assert!(stderr_str(&bad_desc).contains("Use when"));
+}
+
+#[test]
+fn cli_guide_and_evolve_lifecycle_and_provider_flags() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("workspace");
+    let ws_str = ws.to_str().unwrap();
+
+    let init_claude = tmp.path().join("init-claude/.claude");
+    let init_out = run_perac(&[
+        "--workspace",
+        ws_str,
+        "init",
+        "--starter",
+        "--target",
+        "claude",
+        "--dest",
+        init_claude.to_str().unwrap(),
+    ]);
+    assert_eq!(init_out.status.code(), Some(0), "{}", stderr_str(&init_out));
+
+    // Add a fresh skill without an eval task so `evolve` always has concrete work to propose & roll back.
+    let scaffold_out = run_perac(&[
+        "--workspace",
+        ws_str,
+        "new",
+        "skill",
+        "evolve-target",
+        "--description",
+        "Use when testing automated evolution proposals and rollback snapshots.",
+    ]);
+    assert_eq!(
+        scaffold_out.status.code(),
+        Some(0),
+        "{}",
+        stderr_str(&scaffold_out)
+    );
+
+    // 1. `guide --json` and `guide` human output
+    let guide_json_out = run_perac(&["--workspace", ws_str, "guide", "--json"]);
+    assert_eq!(
+        guide_json_out.status.code(),
+        Some(0),
+        "{}",
+        stderr_str(&guide_json_out)
+    );
+    let guide_json = parse_stdout_json(&guide_json_out);
+    assert!(guide_json["health_score"].as_u64().unwrap_or(999) <= 100);
+    assert!(!guide_json["grade"].as_str().unwrap_or("").is_empty());
+    assert_eq!(guide_json["pillars"].as_array().map(Vec::len), Some(5));
+    assert!(guide_json["actions"].is_array());
+
+    let guide_human = run_perac(&["--workspace", ws_str, "guide"]);
+    assert_eq!(guide_human.status.code(), Some(0));
+    let guide_stdout = stdout_str(&guide_human);
+    assert!(guide_stdout.contains("Health Score:"));
+    assert!(guide_stdout.contains("/100 ("));
+
+    // `guide --task "..." --json`
+    let task_guide_out = run_perac(&[
+        "--workspace",
+        ws_str,
+        "guide",
+        "--task",
+        "review a diff and write release notes",
+        "--json",
+    ]);
+    assert_eq!(
+        task_guide_out.status.code(),
+        Some(0),
+        "{}",
+        stderr_str(&task_guide_out)
+    );
+    let task_guide = parse_stdout_json(&task_guide_out);
+    let recs = task_guide["recommendations"].as_array().unwrap();
+    assert!(!recs.is_empty());
+    let workflow = task_guide["workflow"].as_array().unwrap();
+    assert!(workflow.len() >= 2);
+
+    // `guide --limit 0` -> exit 2
+    assert_eq!(
+        run_perac(&["--workspace", ws_str, "guide", "--limit", "0"])
+            .status
+            .code(),
+        Some(2)
+    );
+
+    // 2. `evolve propose --json`, default `evolve --json`, dry-run `apply`, `--apply`, `history`, `rollback --apply`
+    let propose_out = run_perac(&["--workspace", ws_str, "evolve", "propose", "--json"]);
+    assert_eq!(
+        propose_out.status.code(),
+        Some(0),
+        "{}",
+        stderr_str(&propose_out)
+    );
+    let plan = parse_stdout_json(&propose_out);
+    assert_eq!(plan["provider"], json!("offline"));
+    let proposals = plan["proposals"].as_array().unwrap();
+    assert!(
+        proposals
+            .iter()
+            .any(|p| p["id"] == json!("eval-skill-evolve-target")),
+        "expected eval-skill-evolve-target in {proposals:?}"
+    );
+
+    // Default `evolve` without subcommand runs `propose`
+    let default_evolve = run_perac(&["--workspace", ws_str, "evolve", "--json"]);
+    assert_eq!(default_evolve.status.code(), Some(0));
+    assert_eq!(parse_stdout_json(&default_evolve), plan);
+
+    // Dry-run `evolve apply` leaves disk unchanged
+    let dry_apply = run_perac(&[
+        "--workspace",
+        ws_str,
+        "evolve",
+        "apply",
+        "--id",
+        "eval-skill-evolve-target",
+        "--json",
+    ]);
+    assert_eq!(
+        dry_apply.status.code(),
+        Some(0),
+        "{}",
+        stderr_str(&dry_apply)
+    );
+    let dry_apply_json = parse_stdout_json(&dry_apply);
+    assert_eq!(dry_apply_json["apply"], json!(false));
+    assert_eq!(dry_apply_json["record_id"], Value::Null);
+    assert!(!ws.join("evals/tasks/evolve-target.md").exists());
+    assert!(!ws.join(".perac-evolution").exists());
+
+    // Live `evolve apply --apply --json`
+    let live_apply = run_perac(&[
+        "--workspace",
+        ws_str,
+        "evolve",
+        "apply",
+        "--id",
+        "eval-skill-evolve-target",
+        "--apply",
+        "--json",
+    ]);
+    assert_eq!(
+        live_apply.status.code(),
+        Some(0),
+        "{}",
+        stderr_str(&live_apply)
+    );
+    let live_apply_json = parse_stdout_json(&live_apply);
+    assert_eq!(live_apply_json["apply"], json!(true));
+    let record_id = live_apply_json["record_id"]
+        .as_str()
+        .expect("record_id string")
+        .to_string();
+    assert!(ws.join("evals/tasks/evolve-target.md").is_file());
+
+    // `evolve history --json`
+    let history_out = run_perac(&["--workspace", ws_str, "evolve", "history", "--json"]);
+    assert_eq!(history_out.status.code(), Some(0));
+    let history_json = parse_stdout_json(&history_out);
+    let history_arr = history_json.as_array().expect("history JSON array");
+    assert_eq!(history_arr.len(), 1);
+    assert_eq!(history_arr[0]["id"], json!(record_id));
+    assert_eq!(history_arr[0]["rolled_back"], json!(false));
+
+    // Dry-run `evolve rollback <id>` keeps file in place
+    let dry_rollback = run_perac(&[
+        "--workspace",
+        ws_str,
+        "evolve",
+        "rollback",
+        &record_id,
+        "--json",
+    ]);
+    assert_eq!(dry_rollback.status.code(), Some(0));
+    assert_eq!(parse_stdout_json(&dry_rollback)["apply"], json!(false));
+    assert!(ws.join("evals/tasks/evolve-target.md").is_file());
+
+    // Live `evolve rollback <id> --apply --json` removes generated file and marks record rolled back
+    let live_rollback = run_perac(&[
+        "--workspace",
+        ws_str,
+        "evolve",
+        "rollback",
+        &record_id,
+        "--apply",
+        "--json",
+    ]);
+    assert_eq!(
+        live_rollback.status.code(),
+        Some(0),
+        "{}",
+        stderr_str(&live_rollback)
+    );
+    let rollback_json = parse_stdout_json(&live_rollback);
+    assert_eq!(rollback_json["apply"], json!(true));
+    assert_eq!(rollback_json["record_id"], json!(record_id));
+    assert!(!ws.join("evals/tasks/evolve-target.md").exists());
+
+    let history_after = parse_stdout_json(&run_perac(&[
+        "--workspace",
+        ws_str,
+        "evolve",
+        "history",
+        "--json",
+    ]));
+    assert_eq!(history_after[0]["rolled_back"], json!(true));
+
+    // `evolve mine --source cursor --json`
+    let mine_out = run_perac(&[
+        "--workspace",
+        ws_str,
+        "evolve",
+        "mine",
+        "--source",
+        "cursor",
+        "--json",
+    ]);
+    assert_eq!(mine_out.status.code(), Some(0), "{}", stderr_str(&mine_out));
+    let mine_json = parse_stdout_json(&mine_out);
+    assert_eq!(mine_json["scanned_files"], json!(0));
+    assert_eq!(mine_json["gaps"], json!([]));
+
+    // Evolve validation exit codes
+    assert_eq!(
+        run_perac(&[
+            "--workspace",
+            ws_str,
+            "evolve",
+            "propose",
+            "--threshold",
+            "1.5"
+        ])
+        .status
+        .code(),
+        Some(2)
+    );
+    assert_eq!(
+        run_perac(&["--workspace", ws_str, "evolve", "propose", "--max", "0"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        run_perac(&["--workspace", ws_str, "evolve", "mine", "--min-count", "0"])
+            .status
+            .code(),
+        Some(2)
+    );
+
+    // 3. `--provider openai-compat` and `--api-url` on `route` (using local mock server) & flag validation
+    assert_eq!(
+        run_perac(&[
+            "--workspace",
+            ws_str,
+            "route",
+            "--provider",
+            "invalid-provider"
+        ])
+        .status
+        .code(),
+        Some(2)
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    let addr = listener.local_addr().expect("local addr");
+    let handle = thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let body = r#"{"choices":[{"message":{"content":"1: skills/code-review"}}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+    let api_url = format!("http://{addr}/v1");
+    let route_compat = run_perac(&[
+        "--workspace",
+        ws_str,
+        "route",
+        "--model",
+        "qwen-test",
+        "--provider",
+        "openai-compat",
+        "--api-url",
+        &api_url,
+        "--json",
+    ]);
+    handle.join().expect("mock server thread");
+    assert_eq!(
+        route_compat.status.code(),
+        Some(0),
+        "{}",
+        stderr_str(&route_compat)
+    );
+    let route_json = parse_stdout_json(&route_compat);
+    assert_eq!(route_json["router"], json!("openai-compat:qwen-test"));
 }
