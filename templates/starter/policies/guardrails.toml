@@ -1,0 +1,22 @@
+version = 1
+
+[[rules]]
+id = "block-root-rm"
+tools = ["Bash", "shell", "run_command", "run_shell_command"]
+pattern = "(?i)(?:^|[\\s;|&`(])rm\\s+-(?:[a-z]*r[a-z]*f|[a-z]*f[a-z]*r)[a-z]*\\s+(?:/(?:\\*|\\s|$|;|&|\\||[\"'`])|(?:~|\\$HOME|\\$\\{HOME\\})(?:/\\*|/?(?:\\s|$|;|&|\\||[\"'`])))"
+action = "block"
+reason = "Refusing destructive recursive delete against root or home directory."
+
+[[rules]]
+id = "block-force-push-main"
+tools = ["Bash", "shell", "run_command", "run_shell_command"]
+pattern = "(?i)\\bgit\\s+push\\b.*(?:--force(?:-with-lease)?|-f\\b).*\\b(main|master)\\b|\\bgit\\s+push\\b.*\\b(main|master)\\b.*(?:--force(?:-with-lease)?|-f\\b)"
+action = "block"
+reason = "Refusing force-push to main/master."
+
+[[rules]]
+id = "block-secret-exfil"
+tools = ["Bash", "shell", "run_command", "run_shell_command"]
+pattern = "(?i)(?:\\b(?:curl|wget|nc|ncat|netcat|iwr|Invoke-WebRequest|Invoke-RestMethod)\\b.*(?:\\.ssh/id_|\\.aws/credentials|\\.gnupg/|\\.env(?:\\.local|\\.prod|\\.production)?(?:$|[^A-Za-z0-9_.-]))|(?:\\.ssh/id_|\\.aws/credentials|\\.gnupg/|\\.env(?:\\.local|\\.prod|\\.production)?(?:$|[^A-Za-z0-9_.-])).*\\b(?:curl|wget|nc|ncat|netcat|iwr|Invoke-WebRequest|Invoke-RestMethod)\\b)"
+action = "block"
+reason = "Refusing command that may exfiltrate local secrets over the network."

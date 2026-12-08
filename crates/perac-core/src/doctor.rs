@@ -7,13 +7,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::harness::{
     self, HarnessAdapter, HarnessKind, McpCheckState, backup_existing_dest,
-    create_or_fallback_copy, render_cursor_mdc, write_cursor_mdc,
+    create_or_fallback_copy, render_generated_asset, render_generated_content,
+    write_generated_file,
 };
 use crate::link_state::{
     LinkStatus, backup_path, is_link_or_junction, normalize_link_target, remove_link_only,
     target_inside_workspace,
 };
-use crate::sync::{load_optional_index, normalize_targets};
+use crate::sync::{
+    LAZY_ROUTER_REL_DIR, LAZY_ROUTER_SKILL_NAME, SyncMode, ensure_lazy_router_skill,
+    load_optional_index, normalize_targets, render_lazy_router_skill_md,
+};
 use crate::{AssetType, Catalog, PeracError, Status, Workspace};
 
 /// Options controlling a multi-harness `doctor::audit` run.
@@ -31,6 +35,8 @@ pub struct DoctorOptions {
 pub struct HarnessHealth {
     pub target: HarnessKind,
     pub present: bool,
+    #[serde(default)]
+    pub sync_mode: SyncMode,
     pub linked: usize,
     pub missing: usize,
     pub dangling: usize,
@@ -46,6 +52,7 @@ impl HarnessHealth {
         Self {
             target,
             present,
+            sync_mode: SyncMode::Full,
             linked: 0,
             missing: 0,
             dangling: 0,
@@ -90,6 +97,31 @@ pub fn audit(ws: &Workspace, opts: &DoctorOptions) -> Result<DoctorReport, Perac
     let skill_set: BTreeSet<&str> = skills.iter().map(String::as_str).collect();
     let agent_set: BTreeSet<&str> = agents.iter().map(String::as_str).collect();
 
+    struct DoctorAsset {
+        asset_type: AssetType,
+        name: String,
+        asset_path: String,
+        deprecated: bool,
+        collides: bool,
+    }
+
+    let mut prepared_assets = Vec::with_capacity(skills.len() + agents.len());
+    for (asset_type, pool) in [(AssetType::Skill, &skills), (AssetType::Agent, &agents)] {
+        for name in pool {
+            let asset_path = Catalog::path_of(asset_type, name);
+            let deprecated =
+                table.as_ref().and_then(|t| t.status_for(&asset_path)) == Some(Status::Deprecated);
+            let collides = skill_set.contains(name.as_str()) && agent_set.contains(name.as_str());
+            prepared_assets.push(DoctorAsset {
+                asset_type,
+                name: name.clone(),
+                asset_path,
+                deprecated,
+                collides,
+            });
+        }
+    }
+
     let mut warnings = Vec::new();
     let mut errors = Vec::new();
     let mut repairs = Vec::new();
@@ -107,68 +139,101 @@ pub fn audit(ws: &Workspace, opts: &DoctorOptions) -> Result<DoctorReport, Perac
         let present = base.exists();
 
         let mut health = HarnessHealth::new(kind, present);
-        let mut claimed_dests = BTreeSet::new();
-
-        for (asset_type, pool) in [(AssetType::Skill, &skills), (AssetType::Agent, &agents)] {
-            for name in pool {
-                let asset_path = Catalog::path_of(asset_type, name);
-                if table
-                    .as_ref()
-                    .is_some_and(|t| !t.supports(kind.as_str(), &asset_path))
-                {
-                    continue;
-                }
-
-                let collides =
-                    skill_set.contains(name.as_str()) && agent_set.contains(name.as_str());
-                let dest = adapter.asset_dest(&base, asset_type, name, collides);
-                if let Some(ref d) = dest {
-                    claimed_dests.insert(normalize_link_target(d));
-                }
-
-                if table.as_ref().and_then(|t| t.status_for(&asset_path))
-                    == Some(Status::Deprecated)
-                {
-                    let status = adapter.inspect_asset(ws, &base, asset_type, name, collides);
-                    if !matches!(status, LinkStatus::Missing) {
-                        warnings.push(format!(
-                            "{kind}: {asset_path} is deprecated and still linked — unlink it or restore its status in INDEX.md"
-                        ));
-                    }
-                    continue;
-                }
-
-                health.expected += 1;
-                let status = adapter.inspect_asset(ws, &base, asset_type, name, collides);
-                let ctx = AuditContext {
-                    ws,
-                    kind,
-                    asset_type,
-                    name,
-                    asset_path: &asset_path,
-                    dest: dest.as_deref(),
-                    opts,
-                };
-                process_asset_status(
-                    &ctx,
-                    status,
-                    &mut health,
-                    &mut repairs,
-                    &mut warnings,
-                    &mut errors,
-                )?;
-            }
+        if !present {
+            per_harness.push(health);
+            continue;
         }
 
-        if present {
-            count_orphans(ws, kind, &base, &claimed_dests, &mut health, &mut warnings);
+        let mut claimed_dests = BTreeSet::new();
+
+        if let Some((router_dest, router_status)) = harness::inspect_lazy_router(ws, kind, &base) {
+            health.sync_mode = SyncMode::Lazy;
+            claimed_dests.insert(normalize_link_target(&router_dest));
+            health.expected += 1;
+            let router_display_path = Catalog::path_of(AssetType::Skill, LAZY_ROUTER_SKILL_NAME);
+            let ctx = AuditContext {
+                ws,
+                kind,
+                asset_type: AssetType::Skill,
+                name: LAZY_ROUTER_SKILL_NAME,
+                asset_path: &router_display_path,
+                repo_rel: LAZY_ROUTER_REL_DIR,
+                dest: Some(&router_dest),
+                opts,
+            };
+            process_asset_status(
+                &ctx,
+                router_status,
+                &mut health,
+                &mut repairs,
+                &mut warnings,
+                &mut errors,
+            )?;
+        }
+
+        for asset in &prepared_assets {
+            if health.sync_mode == SyncMode::Lazy && asset.asset_type == AssetType::Skill {
+                continue;
+            }
+            if table
+                .as_ref()
+                .is_some_and(|t| !t.supports(kind.as_str(), &asset.asset_path))
+            {
+                continue;
+            }
+
+            let dest = adapter.asset_dest(&base, asset.asset_type, &asset.name, asset.collides);
+            if let Some(ref d) = dest {
+                claimed_dests.insert(normalize_link_target(d));
+            }
+
+            if asset.deprecated {
+                let status =
+                    adapter.inspect_asset(ws, &base, asset.asset_type, &asset.name, asset.collides);
+                if !matches!(status, LinkStatus::Missing) {
+                    warnings.push(format!(
+                        "{kind}: {} is deprecated and still linked — unlink it or restore its status in INDEX.md",
+                        asset.asset_path
+                    ));
+                }
+                continue;
+            }
+
+            health.expected += 1;
+            let status =
+                adapter.inspect_asset(ws, &base, asset.asset_type, &asset.name, asset.collides);
+            let ctx = AuditContext {
+                ws,
+                kind,
+                asset_type: asset.asset_type,
+                name: &asset.name,
+                asset_path: &asset.asset_path,
+                repo_rel: &asset.asset_path,
+                dest: dest.as_deref(),
+                opts,
+            };
+            process_asset_status(
+                &ctx,
+                status,
+                &mut health,
+                &mut repairs,
+                &mut warnings,
+                &mut errors,
+            )?;
+        }
+
+        count_orphans(ws, kind, &base, &claimed_dests, &mut health, &mut warnings);
+
+        let mut expected_mcps = opts.expected_mcps.clone();
+        if health.sync_mode == SyncMode::Lazy && !expected_mcps.iter().any(|m| m == "perac") {
+            expected_mcps.push("perac".to_string());
         }
 
         audit_mcps(
             adapter.as_ref(),
             kind,
             &base,
-            &opts.expected_mcps,
+            &expected_mcps,
             &mut warnings,
             &mut errors,
         );
@@ -192,6 +257,7 @@ struct AuditContext<'a> {
     asset_type: AssetType,
     name: &'a str,
     asset_path: &'a str,
+    repo_rel: &'a str,
     dest: Option<&'a Path>,
     opts: &'a DoctorOptions,
 }
@@ -211,13 +277,17 @@ fn process_asset_status(
         LinkStatus::Missing => health.missing += 1,
         LinkStatus::Dangling { target } => {
             if ctx.opts.fix {
-                if kind == HarnessKind::Cursor {
-                    if repair_cursor_mdc(ctx, health, repairs)? {
+                if kind.uses_generated_rules() {
+                    if repair_generated_rule(ctx, health, repairs)? {
                         return Ok(());
                     }
                 } else if ctx.opts.apply {
                     if let Some(dest) = ctx.dest {
-                        let repo_path = ctx.ws.confine(asset_path)?;
+                        if ctx.asset_type == AssetType::Skill && ctx.name == LAZY_ROUTER_SKILL_NAME
+                        {
+                            ensure_lazy_router_skill(ctx.ws)?;
+                        }
+                        let repo_path = ctx.ws.confine(ctx.repo_rel)?;
                         remove_link_only(dest)?;
                         let action = create_or_fallback_copy(
                             &repo_path,
@@ -259,9 +329,9 @@ fn process_asset_status(
             ));
         }
         LinkStatus::Copy { drifted: true } => {
-            if kind == HarnessKind::Cursor
+            if kind.uses_generated_rules()
                 && ctx.opts.fix
-                && repair_cursor_mdc(ctx, health, repairs)?
+                && repair_generated_rule(ctx, health, repairs)?
             {
                 return Ok(());
             }
@@ -275,7 +345,11 @@ fn process_asset_status(
             if ctx.opts.fix {
                 if ctx.opts.apply {
                     if let Some(dest) = ctx.dest {
-                        let repo_path = ctx.ws.confine(asset_path)?;
+                        if ctx.asset_type == AssetType::Skill && ctx.name == LAZY_ROUTER_SKILL_NAME
+                        {
+                            ensure_lazy_router_skill(ctx.ws)?;
+                        }
+                        let repo_path = ctx.ws.confine(ctx.repo_rel)?;
                         let bak = backup_path(dest);
                         let bak_name = bak.file_name().map(|s| s.to_string_lossy().into_owned());
                         fs::rename(dest, &bak)?;
@@ -331,7 +405,7 @@ fn process_asset_status(
     Ok(())
 }
 
-fn repair_cursor_mdc(
+fn repair_generated_rule(
     ctx: &AuditContext<'_>,
     health: &mut HarnessHealth,
     repairs: &mut Vec<RepairItem>,
@@ -340,12 +414,21 @@ fn repair_cursor_mdc(
         let Some(dest) = ctx.dest else {
             return Ok(false);
         };
-        let entry_rel = Catalog::entry_of(ctx.asset_type, ctx.name);
-        let raw = fs::read_to_string(ctx.ws.confine(&entry_rel)?)?;
-        let desc = Catalog::describe(ctx.ws, ctx.asset_type, ctx.name).unwrap_or_default();
-        let expected = render_cursor_mdc(&desc, &raw);
+        let expected = if ctx.asset_type == AssetType::Skill && ctx.name == LAZY_ROUTER_SKILL_NAME {
+            render_generated_content(
+                ctx.kind,
+                AssetType::Skill,
+                LAZY_ROUTER_SKILL_NAME,
+                &render_lazy_router_skill_md(),
+            )
+        } else {
+            render_generated_asset(ctx.ws, ctx.kind, ctx.asset_type, ctx.name)?
+        };
+        let Some(expected) = expected else {
+            return Ok(false);
+        };
         let backup = backup_existing_dest(dest)?;
-        write_cursor_mdc(dest, &expected)?;
+        write_generated_file(dest, &expected)?;
         health.linked += 1;
         repairs.push(RepairItem {
             harness: ctx.kind,
@@ -368,7 +451,11 @@ fn repair_cursor_mdc(
 }
 
 fn collect_existing_names(ws: &Workspace, asset_type: AssetType) -> Vec<String> {
-    Catalog::names(ws, asset_type)
+    let names = Catalog::names(ws, asset_type);
+    if asset_type == AssetType::Agent {
+        return names;
+    }
+    names
         .into_iter()
         .filter(|name| Catalog::exists(ws, asset_type, name))
         .collect()
@@ -382,7 +469,7 @@ fn count_orphans(
     health: &mut HarnessHealth,
     warnings: &mut Vec<String>,
 ) {
-    for sub in ["skills", "agents"] {
+    for sub in ["skills", "agents", "rules", "instructions"] {
         let dir = base.join(sub);
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;

@@ -1,0 +1,22 @@
+{
+  "name": "quality-guard",
+  "version": "1.0.0",
+  "description": "Verification, security, and reliability bundle: diff review, security auditing, test architecture, reproduction debugging, and finding triage.",
+  "harnesses": [
+    "claude",
+    "codex",
+    "cursor",
+    "gemini"
+  ],
+  "skills": [
+    "skills/code-review",
+    "skills/security-audit",
+    "skills/test-architect",
+    "skills/debug-reproduce",
+    "skills/review-triage"
+  ],
+  "agents": [
+    "agents/security-reviewer.md"
+  ],
+  "mcp": []
+}

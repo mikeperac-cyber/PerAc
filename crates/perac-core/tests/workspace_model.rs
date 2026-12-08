@@ -234,16 +234,36 @@ fn starter_template_loads_all_skills_and_agent() {
         .iter()
         .filter(|a| a.asset_type == AssetType::Agent)
         .collect();
-    assert_eq!(skills.len(), 13);
-    assert_eq!(agents.len(), 1);
-    assert_eq!(agents[0].name, "asset-auditor");
+    let plugins: Vec<_> = assets
+        .iter()
+        .filter(|a| a.asset_type == AssetType::Plugin)
+        .collect();
+    assert_eq!(skills.len(), 19);
+    assert_eq!(agents.len(), 3);
+    assert_eq!(
+        agents.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
+        vec!["asset-auditor", "evolution-coach", "security-reviewer"]
+    );
+    assert_eq!(plugins.len(), 4);
+    assert_eq!(
+        plugins.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        vec![
+            "architecture-ops",
+            "build",
+            "quality-guard",
+            "self-evolution"
+        ]
+    );
     assert!(assets.iter().all(|a| !a.name.starts_with('_')));
 
     let table = IndexTable::load(&ws).expect("load starter INDEX.md");
     assert!(!table.has_path("mcp/perac"));
     assert!(!table.has_path("mcp/_template"));
     assert!(!table.has_path("plugins/_template"));
-    assert!(!table.has_path("plugins/build"));
+    assert!(table.has_path("plugins/build"));
+    assert!(table.has_path("plugins/quality-guard"));
+    assert!(table.has_path("plugins/architecture-ops"));
+    assert!(table.has_path("plugins/self-evolution"));
     for asset in &assets {
         assert!(
             table.has_path(&asset.path),
@@ -252,7 +272,18 @@ fn starter_template_loads_all_skills_and_agent() {
         );
     }
 
-    for profile_name in Profile::available(&ws) {
+    let profiles = Profile::available(&ws);
+    assert_eq!(
+        profiles,
+        vec![
+            "all".to_string(),
+            "build".to_string(),
+            "core-minimal".to_string(),
+            "security".to_string(),
+            "web".to_string(),
+        ]
+    );
+    for profile_name in profiles {
         let profile = Profile::load(&ws, &profile_name).unwrap();
         assert!(
             profile.unknown_entries(&ws).is_empty(),
@@ -270,7 +301,12 @@ fn starter_template_loads_all_skills_and_agent() {
 
 #[test]
 fn catalog_and_workspace_helpers_behave_consistently() {
-    assert_eq!(HARNESS_NAMES, &["claude", "codex", "cursor", "gemini"]);
+    assert_eq!(
+        HARNESS_NAMES,
+        &[
+            "claude", "codex", "cursor", "gemini", "opencode", "windsurf", "cline", "copilot"
+        ]
+    );
     assert!(Catalog::is_valid_name("alpha-1"));
     assert!(!Catalog::is_valid_name("_template"));
     assert!(!Catalog::is_valid_name("-bad"));
@@ -473,8 +509,9 @@ fn starter_init_workspace_creates_empty_or_starter_without_clobbering() {
             .unwrap()
             .contains("custom reviewing")
     );
-    assert_eq!(Catalog::names(&ws_starter, AssetType::Skill).len(), 13);
-    assert_eq!(Catalog::names(&ws_starter, AssetType::Agent).len(), 1);
+    assert_eq!(Catalog::names(&ws_starter, AssetType::Skill).len(), 19);
+    assert_eq!(Catalog::names(&ws_starter, AssetType::Agent).len(), 3);
+    assert_eq!(Catalog::names(&ws_starter, AssetType::Plugin).len(), 4);
 }
 
 #[test]
@@ -729,4 +766,40 @@ fn profile_save_validates_names_and_roundtrips_json() {
         .save(&ws, "build")
         .expect("overwriting existing profile should succeed");
     assert_eq!(Profile::load(&ws, "build").unwrap(), updated);
+}
+
+#[test]
+fn confine_canonicalizes_ancestor_for_dangling_links_through_aliased_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let real_parent = tmp.path().join("real-parent");
+    let ws_dir = real_parent.join("ws");
+    fs::create_dir_all(ws_dir.join("hooks")).unwrap();
+
+    // Alias parent mimics macOS `/var -> /private/var` and Windows CI `RUNNER~1 -> runneradmin`.
+    let alias_parent = tmp.path().join("alias-parent");
+    assert!(link_dir_for_test(&real_parent, &alias_parent));
+
+    let ws = Workspace::open(alias_parent.join("ws")).unwrap();
+
+    // 1. Dangling link pointing inside workspace through the uncanonicalized alias path stays confined.
+    let inside_target = alias_parent.join("ws").join("inside-gone");
+    fs::create_dir_all(&inside_target).unwrap();
+    let inside_link = ws_dir.join("hooks/pre-commit");
+    assert!(link_dir_for_test(&inside_target, &inside_link));
+    fs::remove_dir(&inside_target).unwrap();
+    assert!(
+        ws.confine("hooks/pre-commit").is_ok(),
+        "dangling link targeting an internal path via an aliased parent should stay confined"
+    );
+
+    // 2. Dangling link pointing outside workspace through the aliased parent must still be rejected.
+    let outside_target = alias_parent.join("outside-gone");
+    fs::create_dir_all(&outside_target).unwrap();
+    let outside_link = ws_dir.join("hooks/escape");
+    assert!(link_dir_for_test(&outside_target, &outside_link));
+    fs::remove_dir(&outside_target).unwrap();
+    assert!(
+        ws.confine("hooks/escape").is_err(),
+        "dangling link targeting outside workspace via an aliased parent must be rejected"
+    );
 }

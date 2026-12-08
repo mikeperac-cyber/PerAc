@@ -4,10 +4,12 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 use crate::PeracError;
-use crate::link_state::normalize_link_target;
+use crate::link_state::{is_link_or_junction, normalize_link_target, path_starts_with};
 
 /// Supported harness target identifiers across PerAc.
-pub const HARNESS_NAMES: &[&str] = &["claude", "codex", "cursor", "gemini"];
+pub const HARNESS_NAMES: &[&str] = &[
+    "claude", "codex", "cursor", "gemini", "opencode", "windsurf", "cline", "copilot",
+];
 
 /// A configured PerAc workspace rooted at a local directory.
 #[derive(Debug, Clone)]
@@ -131,10 +133,10 @@ impl Workspace {
             cur.push(part);
             match fs::symlink_metadata(&cur) {
                 Ok(meta) => {
-                    if meta.file_type().is_symlink() {
+                    if is_link_or_junction(&cur, &meta) {
                         match fs::canonicalize(&cur) {
                             Ok(canon) => {
-                                if !canon.starts_with(&self.canonical_root) {
+                                if !path_starts_with(&canon, &self.canonical_root) {
                                     return Err(PeracError::PathConfinement(rel.to_string()));
                                 }
                             }
@@ -148,7 +150,7 @@ impl Workspace {
                             }
                         }
                     } else if let Ok(canon) = fs::canonicalize(&cur)
-                        && !canon.starts_with(&self.canonical_root)
+                        && !path_starts_with(&canon, &self.canonical_root)
                     {
                         return Err(PeracError::PathConfinement(rel.to_string()));
                     }
@@ -305,7 +307,29 @@ fn symlink_target_stays_inside(link_path: &Path, target: &Path, canonical_root: 
     let Some(normalized) = lexical_normalize(&candidate) else {
         return false;
     };
-    normalized.starts_with(&clean_root)
+    let resolved = resolve_deepest_existing_ancestor(&normalized);
+    path_starts_with(&resolved, &clean_root)
+}
+
+fn resolve_deepest_existing_ancestor(path: &Path) -> PathBuf {
+    let mut probe = path.to_path_buf();
+    let mut tail = Vec::new();
+    loop {
+        if let Ok(canon) = fs::canonicalize(&probe) {
+            let mut out = strip_verbatim(&canon);
+            for segment in tail.into_iter().rev() {
+                out.push(segment);
+            }
+            return out;
+        }
+        let Some(name) = probe.file_name().map(|n| n.to_os_string()) else {
+            return path.to_path_buf();
+        };
+        tail.push(name);
+        if !probe.pop() {
+            return path.to_path_buf();
+        }
+    }
 }
 
 fn lexical_normalize(path: &Path) -> Option<PathBuf> {

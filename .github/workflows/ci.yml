@@ -34,9 +34,12 @@ jobs:
       - name: Validate starter workspace
         run: |
           cargo run -p perac-cli -- --workspace templates/starter check
+          cargo run -p perac-cli -- --workspace templates/starter audit --min-score 90
           cargo run -p perac-cli -- --workspace templates/starter route --check
+          cargo run -p perac-cli -- --workspace templates/starter route --min 0.85
           cargo run -p perac-cli -- --workspace templates/starter eval check
           cargo run -p perac-cli -- --workspace templates/starter budget --profile build --max 800
+          cargo run -p perac-cli -- --workspace templates/starter budget --threshold 0.5
 
   desktop:
     name: Desktop (React + Tauri)

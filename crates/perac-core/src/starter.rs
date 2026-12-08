@@ -19,7 +19,7 @@ const WORKSPACE_SUBDIRS: &[&str] = &[
     "evals/results",
 ];
 
-const EMPTY_INDEX_MD: &str = "\
+pub(crate) const EMPTY_INDEX_MD: &str = "\
 # Index
 
 Every asset in this workspace, one row each.

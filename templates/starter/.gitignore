@@ -1,0 +1,10 @@
+# PerAc local runtime telemetry, history snapshots, and lazy-mode generated assets
+.perac-telemetry/
+.perac-history/
+.perac-generated/
+.perac-evolution/
+
+# Local secrets and per-machine overrides
+*.local.json
+.env
+.env.*

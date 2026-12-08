@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   listEvalSuite,
-  listOllamaModels,
+  listProviderModels,
   openInEditor,
   overrideEvalVerdict,
   runEval,
@@ -9,20 +9,24 @@ import {
   type EvalRunResult,
   type EvalSuiteDto,
   type EvalVerdict,
+  type ProviderKind,
   type RouteReport,
 } from "../api";
 import {
-  formatOllamaError,
+  formatProviderError,
   sortConfusionPairs,
   type OllamaErrorInfo,
 } from "./viewHelpers";
 
 interface RoutingEvalsProps {
+  defaultProvider: ProviderKind;
   ollamaUrl: string;
+  apiUrl: string | null;
+  onOpenEvolutionLab?: () => void;
   onError: (err: unknown) => void;
 }
 
-type OllamaState =
+type ProviderState =
   | { kind: "checking" }
   | { kind: "online"; models: string[] }
   | { kind: "offline"; error: OllamaErrorInfo };
@@ -35,17 +39,36 @@ const VERDICT_BADGE: Record<EvalVerdict, string> = {
 
 const OVERRIDE_VERDICTS: readonly EvalVerdict[] = ["keep", "narrow", "remove"];
 
-export function RoutingEvalsView({ ollamaUrl, onError }: RoutingEvalsProps) {
+export function RoutingEvalsView({
+  defaultProvider,
+  ollamaUrl,
+  apiUrl,
+  onOpenEvolutionLab,
+  onError,
+}: RoutingEvalsProps) {
   const [suite, setSuite] = useState<EvalSuiteDto | null>(null);
   const [loadingSuite, setLoadingSuite] = useState(true);
 
-  const [ollamaState, setOllamaState] = useState<OllamaState>({
+  const [selectedProvider, setSelectedProvider] =
+    useState<ProviderKind>(defaultProvider);
+  const selectedProviderRef = useRef(selectedProvider);
+  selectedProviderRef.current = selectedProvider;
+  const [apiUrlDraft, setApiUrlDraft] = useState<string>(
+    defaultProvider === "openai-compat"
+      ? (apiUrl ?? "http://127.0.0.1:1234/v1")
+      : ollamaUrl,
+  );
+  const apiUrlDraftRef = useRef(apiUrlDraft);
+  apiUrlDraftRef.current = apiUrlDraft;
+  const modelsReqIdRef = useRef(0);
+
+  const [providerState, setProviderState] = useState<ProviderState>({
     kind: "checking",
   });
   const [selectedModel, setSelectedModel] = useState("");
   const [selectedJudge, setSelectedJudge] = useState("");
 
-  const [runningRoute, setRunningRoute] = useState<"lexical" | "ollama" | null>(
+  const [runningRoute, setRunningRoute] = useState<"lexical" | "model" | null>(
     null,
   );
   const [routeReport, setRouteReport] = useState<RouteReport | null>(null);
@@ -56,31 +79,46 @@ export function RoutingEvalsView({ ollamaUrl, onError }: RoutingEvalsProps) {
     null,
   );
 
-  const [ollamaActionError, setOllamaActionError] =
+  const [providerActionError, setProviderActionError] =
     useState<OllamaErrorInfo | null>(null);
   const [overridingKey, setOverridingKey] = useState<string | null>(null);
   const [openingFile, setOpeningFile] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const refreshModels = useCallback(async () => {
-    setOllamaState({ kind: "checking" });
-    setOllamaActionError(null);
-    try {
-      const models = await listOllamaModels();
-      setOllamaState({ kind: "online", models });
-      setSelectedModel((prev) =>
-        prev && models.includes(prev) ? prev : (models[0] ?? ""),
-      );
-      setSelectedJudge((prev) =>
-        prev && models.includes(prev) ? prev : "",
-      );
-    } catch (err) {
-      setOllamaState({
-        kind: "offline",
-        error: formatOllamaError(err),
-      });
-    }
-  }, []);
+  const refreshModels = useCallback(
+    async (providerOverride?: ProviderKind, urlOverride?: string) => {
+      const reqId = ++modelsReqIdRef.current;
+      const targetProvider = providerOverride ?? selectedProviderRef.current;
+      const targetUrl = (urlOverride ?? apiUrlDraftRef.current).trim();
+      setProviderState({ kind: "checking" });
+      setProviderActionError(null);
+      try {
+        const models = await listProviderModels({
+          provider: targetProvider,
+          apiUrl: targetUrl || undefined,
+        });
+        if (reqId !== modelsReqIdRef.current) {
+          return;
+        }
+        setProviderState({ kind: "online", models });
+        setSelectedModel((prev) =>
+          prev && models.includes(prev) ? prev : (models[0] ?? ""),
+        );
+        setSelectedJudge((prev) =>
+          prev && models.includes(prev) ? prev : "",
+        );
+      } catch (err) {
+        if (reqId !== modelsReqIdRef.current) {
+          return;
+        }
+        setProviderState({
+          kind: "offline",
+          error: formatProviderError(err, targetProvider),
+        });
+      }
+    },
+    [],
+  );
 
   const refreshSuite = useCallback(async () => {
     setLoadingSuite(true);
@@ -95,15 +133,28 @@ export function RoutingEvalsView({ ollamaUrl, onError }: RoutingEvalsProps) {
   }, [onError]);
 
   useEffect(() => {
+    const nextUrl =
+      defaultProvider === "openai-compat"
+        ? (apiUrl ?? "http://127.0.0.1:1234/v1")
+        : ollamaUrl;
+    setSelectedProvider(defaultProvider);
+    selectedProviderRef.current = defaultProvider;
+    setApiUrlDraft(nextUrl);
+    apiUrlDraftRef.current = nextUrl;
+    void refreshModels(defaultProvider, nextUrl);
+  }, [defaultProvider, ollamaUrl, apiUrl, refreshModels]);
+
+  useEffect(() => {
     void refreshSuite();
-    void refreshModels();
-  }, [refreshSuite, refreshModels]);
+  }, [refreshSuite]);
 
   const models =
-    ollamaState.kind === "online" ? ollamaState.models : ([] as string[]);
-  const ollamaReady = ollamaState.kind === "online" && models.length > 0;
+    providerState.kind === "online" ? providerState.models : ([] as string[]);
+  const providerReady = providerState.kind === "online" && models.length > 0;
   const anyModelBusy =
     runningRoute !== null || runningEvalTask !== null;
+  const providerLabel =
+    selectedProvider === "openai-compat" ? "OpenAI-Compatible" : "Ollama";
 
   const failedRouteCases = useMemo(
     () => (routeReport ? routeReport.results.filter((r) => !r.ok) : []),
@@ -120,7 +171,7 @@ export function RoutingEvalsView({ ollamaUrl, onError }: RoutingEvalsProps) {
       return;
     }
     setRunningRoute("lexical");
-    setOllamaActionError(null);
+    setProviderActionError(null);
     try {
       const report = await runRoute({ model: null });
       setRouteReport(report);
@@ -131,17 +182,22 @@ export function RoutingEvalsView({ ollamaUrl, onError }: RoutingEvalsProps) {
     }
   }
 
-  async function handleRunOllamaRoute() {
+  async function handleRunModelRoute() {
     if (!selectedModel || anyModelBusy) {
       return;
     }
-    setRunningRoute("ollama");
-    setOllamaActionError(null);
+    setRunningRoute("model");
+    setProviderActionError(null);
     try {
-      const report = await runRoute({ model: selectedModel, timeoutSecs: 45 });
+      const report = await runRoute({
+        model: selectedModel,
+        timeoutSecs: 45,
+        provider: selectedProvider,
+        apiUrl: apiUrlDraft.trim() || undefined,
+      });
       setRouteReport(report);
     } catch (err) {
-      setOllamaActionError(formatOllamaError(err));
+      setProviderActionError(formatProviderError(err, selectedProvider));
     } finally {
       setRunningRoute(null);
     }
@@ -152,7 +208,7 @@ export function RoutingEvalsView({ ollamaUrl, onError }: RoutingEvalsProps) {
       return;
     }
     setRunningEvalTask(taskName);
-    setOllamaActionError(null);
+    setProviderActionError(null);
     setNotice(null);
     try {
       const res = await runEval({
@@ -160,6 +216,8 @@ export function RoutingEvalsView({ ollamaUrl, onError }: RoutingEvalsProps) {
         model: selectedModel,
         judge: selectedJudge || null,
         timeoutSecs: 120,
+        provider: selectedProvider,
+        apiUrl: apiUrlDraft.trim() || undefined,
       });
       setLastEvalRun(res);
       setLastEvalOverride(null);
@@ -168,7 +226,7 @@ export function RoutingEvalsView({ ollamaUrl, onError }: RoutingEvalsProps) {
       );
       await refreshSuite();
     } catch (err) {
-      setOllamaActionError(formatOllamaError(err));
+      setProviderActionError(formatProviderError(err, selectedProvider));
     } finally {
       setRunningEvalTask(null);
     }
@@ -186,7 +244,12 @@ export function RoutingEvalsView({ ollamaUrl, onError }: RoutingEvalsProps) {
         resultFile,
         verdict,
       });
-      if (isCurrentRun) {
+      if (
+        isCurrentRun ||
+        (lastEvalRun !== null &&
+          (resultFile === lastEvalRun.result_file ||
+            updatedRel === lastEvalRun.result_file))
+      ) {
         setLastEvalOverride(verdict);
       }
       setNotice(`Applied human verdict override "${verdict}" to ${updatedRel}.`);
@@ -215,21 +278,21 @@ export function RoutingEvalsView({ ollamaUrl, onError }: RoutingEvalsProps) {
 
   return (
     <>
-      <section className="card" aria-label="Ollama model controls">
+      <section className="card" aria-label="LLM provider and model controls">
         <div className="section-header">
           <div>
             <div className="toolbar-group">
-              <h2 className="section-title">Local Ollama Provider</h2>
-              {ollamaState.kind === "checking" && (
+              <h2 className="section-title">LLM Provider ({providerLabel})</h2>
+              {providerState.kind === "checking" && (
                 <span className="badge badge-neutral">Checking…</span>
               )}
-              {ollamaState.kind === "online" && (
+              {providerState.kind === "online" && (
                 <span className="badge badge-ok">
                   <span className="health-dot" />
                   Online ({models.length} model{models.length === 1 ? "" : "s"})
                 </span>
               )}
-              {ollamaState.kind === "offline" && (
+              {providerState.kind === "offline" && (
                 <span className="badge badge-err">
                   <span className="health-dot" />
                   Offline
@@ -237,12 +300,63 @@ export function RoutingEvalsView({ ollamaUrl, onError }: RoutingEvalsProps) {
               )}
             </div>
             <p className="section-subtitle">
-              Endpoint: <span className="mono">{ollamaUrl}</span> · Lexical
-              routing works offline even when Ollama is stopped.
+              Lexical routing works offline even when your local LLM provider is
+              stopped.
             </p>
           </div>
 
           <div className="toolbar-group">
+            <label className="control-label" htmlFor="routing-provider-select">
+              Provider
+            </label>
+            <select
+              id="routing-provider-select"
+              className="select"
+              value={selectedProvider}
+              disabled={anyModelBusy}
+              onChange={(e) => {
+                const nextProv = e.target.value as ProviderKind;
+                const nextUrl =
+                  nextProv === "openai-compat"
+                    ? (apiUrl ?? "http://127.0.0.1:1234/v1")
+                    : ollamaUrl;
+                selectedProviderRef.current = nextProv;
+                setSelectedProvider(nextProv);
+                setApiUrlDraft(nextUrl);
+                apiUrlDraftRef.current = nextUrl;
+                void refreshModels(nextProv, nextUrl);
+              }}
+            >
+              <option value="ollama">Ollama</option>
+              <option value="openai-compat">OpenAI-compatible</option>
+            </select>
+
+            <label className="control-label" htmlFor="routing-api-url">
+              API URL
+            </label>
+            <input
+              id="routing-api-url"
+              type="text"
+              className="input mono"
+              value={apiUrlDraft}
+              disabled={anyModelBusy}
+              onChange={(e) => {
+                apiUrlDraftRef.current = e.target.value;
+                setApiUrlDraft(e.target.value);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void refreshModels(selectedProvider, apiUrlDraftRef.current);
+                }
+              }}
+              placeholder={
+                selectedProvider === "openai-compat"
+                  ? "http://127.0.0.1:1234/v1"
+                  : "http://127.0.0.1:11434"
+              }
+            />
+
             <label className="control-label" htmlFor="ollama-model-select">
               Model
             </label>
@@ -250,7 +364,7 @@ export function RoutingEvalsView({ ollamaUrl, onError }: RoutingEvalsProps) {
               id="ollama-model-select"
               className="select"
               value={selectedModel}
-              disabled={!ollamaReady || anyModelBusy}
+              disabled={!providerReady || anyModelBusy}
               onChange={(e) => setSelectedModel(e.target.value)}
             >
               {models.length === 0 ? (
@@ -271,7 +385,7 @@ export function RoutingEvalsView({ ollamaUrl, onError }: RoutingEvalsProps) {
               id="ollama-judge-select"
               className="select"
               value={selectedJudge}
-              disabled={!ollamaReady || anyModelBusy}
+              disabled={!providerReady || anyModelBusy}
               onChange={(e) => setSelectedJudge(e.target.value)}
             >
               <option value="">
@@ -289,78 +403,88 @@ export function RoutingEvalsView({ ollamaUrl, onError }: RoutingEvalsProps) {
             <button
               type="button"
               className="btn"
-              disabled={ollamaState.kind === "checking" || anyModelBusy}
-              onClick={() => void refreshModels()}
+              disabled={providerState.kind === "checking" || anyModelBusy}
+              onClick={() => void refreshModels(selectedProvider, apiUrlDraft)}
             >
-              {ollamaState.kind === "checking"
+              {providerState.kind === "checking"
                 ? "Refreshing…"
                 : "Refresh Models"}
             </button>
           </div>
         </div>
 
-        {ollamaState.kind === "offline" && (
+        {providerState.kind === "offline" && (
           <div className="banner banner-warn ollama-banner" role="status">
             <div className="ollama-banner-body">
               <strong>
-                Ollama offline — {ollamaState.error.headline}
+                {providerLabel} offline — {providerState.error.headline}
               </strong>
-              <span>{ollamaState.error.hint}</span>
-              <span className="mono ollama-raw">{ollamaState.error.raw}</span>
+              <span>{providerState.error.hint}</span>
+              <span className="mono ollama-raw">{providerState.error.raw}</span>
             </div>
             <button
               type="button"
               className="btn btn-sm"
-              onClick={() => void refreshModels()}
+              onClick={() => void refreshModels(selectedProvider, apiUrlDraft)}
             >
               Retry
             </button>
           </div>
         )}
 
-        {ollamaState.kind === "online" && models.length === 0 && (
+        {providerState.kind === "online" && models.length === 0 && (
           <div className="banner banner-warn ollama-banner" role="status">
             <div className="ollama-banner-body">
-              <strong>Ollama online, but no models are pulled</strong>
+              <strong>
+                {providerLabel} online, but no models are available
+              </strong>
               <span>
-                Pull a local model first, for example:{" "}
-                <code className="mono">ollama pull qwen2.5:7b</code>, then click
-                Retry.
+                {selectedProvider === "ollama" ? (
+                  <>
+                    Pull a local model first, for example:{" "}
+                    <code className="mono">ollama pull qwen2.5:7b</code>, then
+                    click Retry.
+                  </>
+                ) : (
+                  "Load a model in your OpenAI-compatible server (e.g. LM Studio or llama.cpp), then click Retry."
+                )}
               </span>
             </div>
             <button
               type="button"
               className="btn btn-sm"
-              onClick={() => void refreshModels()}
+              onClick={() => void refreshModels(selectedProvider, apiUrlDraft)}
             >
               Retry
             </button>
           </div>
         )}
 
-        {ollamaActionError && (
+        {providerActionError && (
           <div
             className="banner banner-error ollama-banner"
             style={{ marginTop: 10 }}
             role="alert"
           >
             <div className="ollama-banner-body">
-              <strong>{ollamaActionError.headline}</strong>
-              <span>{ollamaActionError.hint}</span>
-              <span className="mono ollama-raw">{ollamaActionError.raw}</span>
+              <strong>{providerActionError.headline}</strong>
+              <span>{providerActionError.hint}</span>
+              <span className="mono ollama-raw">{providerActionError.raw}</span>
             </div>
             <div className="toolbar-group">
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => void refreshModels()}
+                onClick={() =>
+                  void refreshModels(selectedProvider, apiUrlDraft)
+                }
               >
                 Retry
               </button>
               <button
                 type="button"
                 className="btn btn-sm btn-ghost"
-                onClick={() => setOllamaActionError(null)}
+                onClick={() => setProviderActionError(null)}
               >
                 Dismiss
               </button>
@@ -412,17 +536,17 @@ export function RoutingEvalsView({ ollamaUrl, onError }: RoutingEvalsProps) {
               type="button"
               className="btn btn-primary"
               disabled={
-                !ollamaReady ||
+                !providerReady ||
                 anyModelBusy ||
                 loadingSuite ||
                 (suite?.routeCases.length ?? 0) === 0 ||
                 (suite?.routeProblems.length ?? 0) > 0
               }
-              onClick={() => void handleRunOllamaRoute()}
+              onClick={() => void handleRunModelRoute()}
             >
-              {runningRoute === "ollama"
-                ? `Running Ollama Route (${selectedModel})…`
-                : "Run Ollama Route"}
+              {runningRoute === "model"
+                ? `Running ${providerLabel} Route (${selectedModel})…`
+                : `Run ${providerLabel} Route`}
             </button>
           </div>
         </div>
@@ -442,7 +566,7 @@ export function RoutingEvalsView({ ollamaUrl, onError }: RoutingEvalsProps) {
           <div className="empty-state">
             {suite && suite.routeCases.length === 0
               ? "No routing cases defined in evals/routes/*.md."
-              : "Run Lexical Route (offline) or Run Ollama Route to measure routing accuracy and description confusions."}
+              : `Run Lexical Route (offline) or Run ${providerLabel} Route to measure routing accuracy and description confusions.`}
           </div>
         ) : (
           <div className="route-results-stack">
@@ -498,7 +622,20 @@ export function RoutingEvalsView({ ollamaUrl, onError }: RoutingEvalsProps) {
               </div>
 
               <div>
-                <h3 className="subsection-title">Confusion Pairs</h3>
+                <div className="toolbar" style={{ marginBottom: 8 }}>
+                  <h3 className="subsection-title" style={{ margin: 0 }}>
+                    Confusion Pairs
+                  </h3>
+                  {sortedConfusions.length > 0 && onOpenEvolutionLab && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={onOpenEvolutionLab}
+                    >
+                      Auto-Tune in Evolution Lab →
+                    </button>
+                  )}
+                </div>
                 {sortedConfusions.length === 0 ? (
                   <div className="empty-state">
                     No confusion pairs recorded.
@@ -532,8 +669,8 @@ export function RoutingEvalsView({ ollamaUrl, onError }: RoutingEvalsProps) {
           <div>
             <h2 className="section-title">Eval Tasks</h2>
             <p className="section-subtitle">
-              Runs baseline vs. with-asset generations via Ollama and grades each
-              criterion with the selected judge model.
+              Runs baseline vs. with-asset generations via {providerLabel} and
+              grades each criterion with the selected judge model.
             </p>
           </div>
           <span className="badge badge-neutral">
@@ -586,7 +723,7 @@ export function RoutingEvalsView({ ollamaUrl, onError }: RoutingEvalsProps) {
                     <button
                       type="button"
                       className="btn btn-sm btn-primary"
-                      disabled={!ollamaReady || anyModelBusy}
+                      disabled={!providerReady || anyModelBusy}
                       onClick={() => void handleRunEval(task.name)}
                     >
                       {isRunning ? "Running Eval…" : "Run Eval + Judge"}

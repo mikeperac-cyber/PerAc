@@ -1,5 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use perac_core::Workspace;
@@ -9,8 +10,8 @@ use perac_core::starter;
 use perac_core::sync::{self, SyncOptions};
 use perac_desktop::state::{AppSettings, AppState};
 use perac_desktop::watcher::{
-    HEALTH_UPDATED_EVENT, HealthLevel, HealthSnapshot, NotificationGate, compute_health_snapshot,
-    evaluate_notification_step,
+    HEALTH_UPDATED_EVENT, HealthLevel, HealthSnapshot, NotificationGate, collect_watch_roots_with,
+    compute_health_snapshot, evaluate_notification_step, is_relevant_path,
 };
 
 #[test]
@@ -249,4 +250,104 @@ fn evaluate_notification_step_suppresses_slow_refresh_and_mid_refresh_mutations(
         should_notify_clean,
         "notification should fire once quiet window has elapsed before and after refresh"
     );
+}
+
+#[test]
+fn is_relevant_path_ignores_ancestor_target_dir_and_filters_perac_evolution() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws_root = dir.path().join("target").join("node_modules").join("ws");
+    fs::create_dir_all(&ws_root).unwrap();
+    let roots = BTreeSet::from([ws_root.clone()]);
+
+    // Workspace files inside ancestor `target/` or `node_modules/` remain relevant.
+    assert!(is_relevant_path(
+        &ws_root.join("skills/code-review/SKILL.md"),
+        &roots
+    ));
+    assert!(is_relevant_path(&ws_root.join("INDEX.md"), &roots));
+    assert!(is_relevant_path(&ws_root.join(".git/config"), &roots));
+
+    // Ignored components inside the workspace itself are filtered out.
+    assert!(!is_relevant_path(
+        &ws_root.join("target/debug/perac"),
+        &roots
+    ));
+    assert!(!is_relevant_path(
+        &ws_root.join("mcp/srv/node_modules/pkg/index.js"),
+        &roots
+    ));
+    assert!(!is_relevant_path(
+        &ws_root.join(".superpowers/brainstorm/index.html"),
+        &roots
+    ));
+    assert!(!is_relevant_path(
+        &ws_root.join(".perac-evolution/evo-20261207-0001.json"),
+        &roots
+    ));
+    assert!(!is_relevant_path(
+        &ws_root.join(".git/objects/aa/bb"),
+        &roots
+    ));
+    assert!(!is_relevant_path(&ws_root.join(".git"), &roots));
+
+    // Verbatim Windows UNC prefix on a watched root still strips cleanly.
+    let verbatim_skill = PathBuf::from(format!(
+        r"\\?\{}",
+        ws_root.join("skills/code-review/SKILL.md").display()
+    ));
+    if cfg!(windows) {
+        assert!(is_relevant_path(&verbatim_skill, &roots));
+    }
+}
+
+#[test]
+fn collect_watch_roots_includes_existing_eight_harness_roots_and_telemetry_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws_root = dir.path().join("ws");
+    fs::create_dir_all(&ws_root).unwrap();
+
+    // Create only 3 of the 8 harness roots (including new v4 harnesses).
+    let claude_root = dir.path().join(".claude");
+    let opencode_root = dir.path().join(".config/opencode");
+    let copilot_root = dir.path().join(".copilot");
+    let absent_windsurf = dir.path().join(".codeium/windsurf");
+    let absent_cline = dir.path().join(".cline");
+    fs::create_dir_all(&claude_root).unwrap();
+    fs::create_dir_all(&opencode_root).unwrap();
+    fs::create_dir_all(&copilot_root).unwrap();
+
+    let candidates = vec![
+        claude_root.clone(),
+        dir.path().join(".codex"),
+        dir.path().join(".cursor"),
+        dir.path().join(".gemini"),
+        opencode_root.clone(),
+        absent_windsurf.clone(),
+        absent_cline.clone(),
+        copilot_root.clone(),
+    ];
+
+    // Before `.perac-telemetry` exists, only ws_root + existing harness roots are returned.
+    let initial = collect_watch_roots_with(&ws_root, candidates.clone());
+    assert!(initial.contains(&ws_root));
+    assert!(initial.contains(&claude_root));
+    assert!(initial.contains(&opencode_root));
+    assert!(initial.contains(&copilot_root));
+    assert!(!initial.contains(&absent_windsurf));
+    assert!(!initial.contains(&absent_cline));
+    assert!(!initial.contains(&ws_root.join(".perac-telemetry")));
+
+    // Once `.perac-telemetry` exists, it is included and events.jsonl triggers is_relevant_path.
+    let telemetry_dir = ws_root.join(".perac-telemetry");
+    fs::create_dir_all(&telemetry_dir).unwrap();
+    let with_telemetry = collect_watch_roots_with(&ws_root, candidates);
+    assert!(with_telemetry.contains(&telemetry_dir));
+    assert!(is_relevant_path(
+        &telemetry_dir.join("events.jsonl"),
+        &with_telemetry
+    ));
+    assert!(!is_relevant_path(
+        &ws_root.join(".perac-history/snapshots.jsonl"),
+        &with_telemetry
+    ));
 }

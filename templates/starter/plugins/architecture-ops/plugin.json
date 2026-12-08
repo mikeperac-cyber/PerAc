@@ -1,0 +1,21 @@
+{
+  "name": "architecture-ops",
+  "version": "1.0.0",
+  "description": "System design, safe migrations, and operational learning bundle: problem framing, design contracts, ADRs, expand-contract migrations, postmortems, and profiling.",
+  "harnesses": [
+    "claude",
+    "codex",
+    "cursor",
+    "gemini"
+  ],
+  "skills": [
+    "skills/problem-frame",
+    "skills/design-contract",
+    "skills/architecture-adr",
+    "skills/migration-safe",
+    "skills/incident-postmortem",
+    "skills/perf-profile"
+  ],
+  "agents": [],
+  "mcp": []
+}

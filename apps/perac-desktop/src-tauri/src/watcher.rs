@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
@@ -11,6 +11,7 @@ use perac_core::budget;
 use perac_core::checks;
 use perac_core::doctor::{self, DoctorOptions};
 use perac_core::harness::{self, HarnessKind};
+use perac_core::link_state::normalize_link_target;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_notification::NotificationExt;
@@ -208,6 +209,11 @@ pub fn refresh_health(app: &AppHandle, state: &AppState) -> Option<HealthSnapsho
     Some(snapshot)
 }
 
+/// Immediately recomputes workspace health, updates the tray tooltip, and emits [`HEALTH_UPDATED_EVENT`].
+pub fn refresh_now(app: &AppHandle, state: &AppState) {
+    let _ = refresh_health(app, state);
+}
+
 /// Starts the debounced background filesystem watcher thread for workspace and harness roots.
 pub fn start(app: AppHandle, state: AppState) {
     if let Err(err) = std::thread::Builder::new()
@@ -245,7 +251,10 @@ fn run_watcher_loop(app: AppHandle, state: AppState) {
     loop {
         match rx.recv_timeout(WATCH_SYNC_INTERVAL) {
             Ok(Ok(events)) => {
-                if events.iter().any(|event| is_relevant_path(&event.path)) {
+                if events
+                    .iter()
+                    .any(|event| is_relevant_path(&event.path, &watched_roots))
+                {
                     sync_watch_roots(
                         &mut debouncer,
                         &mut watched_roots,
@@ -318,6 +327,28 @@ fn send_os_notification(app: &AppHandle, snapshot: &HealthSnapshot) {
     }
 }
 
+/// Collects existing directories to watch: `ws_path`, `<ws_path>/.perac-telemetry`, and
+/// any existing harness roots from `candidate_harness_roots`.
+pub fn collect_watch_roots_with<I>(ws_path: &Path, candidate_harness_roots: I) -> BTreeSet<PathBuf>
+where
+    I: IntoIterator<Item = PathBuf>,
+{
+    let mut desired = BTreeSet::new();
+    if ws_path.is_dir() {
+        desired.insert(ws_path.to_path_buf());
+        let telemetry_dir = ws_path.join(".perac-telemetry");
+        if telemetry_dir.is_dir() {
+            desired.insert(telemetry_dir);
+        }
+    }
+    for root in candidate_harness_roots {
+        if root.is_dir() {
+            desired.insert(root);
+        }
+    }
+    desired
+}
+
 fn sync_watch_roots(
     debouncer: &mut Debouncer<RecommendedWatcher>,
     watched: &mut BTreeSet<PathBuf>,
@@ -331,16 +362,12 @@ fn sync_watch_roots(
         *last_ws_path = ws_path.clone();
     }
 
-    let mut desired = BTreeSet::new();
-    if ws_path.is_dir() {
-        desired.insert(ws_path);
-    }
-    for kind in HarnessKind::ALL {
-        let root = harness::adapter(kind).default_root();
-        if root.is_dir() {
-            desired.insert(root);
-        }
-    }
+    let desired = collect_watch_roots_with(
+        &ws_path,
+        HarnessKind::ALL
+            .into_iter()
+            .map(|kind| harness::adapter(kind).default_root()),
+    );
 
     failed.retain(|path| desired.contains(path));
 
@@ -373,13 +400,23 @@ fn sync_watch_roots(
     changed
 }
 
-fn is_relevant_path(path: &Path) -> bool {
+/// Returns `true` if a filesystem change at `path` (relative to the longest matching
+/// `watched_roots` prefix) should trigger a workspace health refresh.
+pub fn is_relevant_path<I, P>(path: &Path, watched_roots: I) -> bool
+where
+    I: IntoIterator<Item = P>,
+    P: AsRef<Path>,
+{
+    let rel = strip_matching_root(path, watched_roots);
     let mut saw_git = false;
-    for component in path.components() {
+    for component in rel.components() {
         let Some(name) = component.as_os_str().to_str() else {
             continue;
         };
-        if matches!(name, "node_modules" | "target" | ".superpowers") {
+        if matches!(
+            name,
+            "node_modules" | "target" | ".superpowers" | ".perac-evolution" | ".perac-history"
+        ) {
             return false;
         }
         if saw_git {
@@ -390,4 +427,58 @@ fn is_relevant_path(path: &Path) -> bool {
         }
     }
     !saw_git
+}
+
+fn strip_matching_root<I, P>(path: &Path, watched_roots: I) -> PathBuf
+where
+    I: IntoIterator<Item = P>,
+    P: AsRef<Path>,
+{
+    let norm_path = normalize_link_target(path);
+    let path_comps: Vec<Component<'_>> = norm_path.components().collect();
+    let mut best_match_len: Option<usize> = None;
+
+    for root in watched_roots {
+        let root_ref = root.as_ref();
+        let matched_len = check_root_prefix(&path_comps, root_ref).or_else(|| {
+            std::fs::canonicalize(root_ref)
+                .ok()
+                .and_then(|canon| check_root_prefix(&path_comps, &canon))
+        });
+        if let Some(len) = matched_len
+            && best_match_len.is_none_or(|best| len > best)
+        {
+            best_match_len = Some(len);
+        }
+    }
+
+    let start = best_match_len.unwrap_or(0);
+    let mut rel = PathBuf::new();
+    for comp in &path_comps[start..] {
+        rel.push(comp.as_os_str());
+    }
+    rel
+}
+
+fn check_root_prefix(path_comps: &[Component<'_>], root: &Path) -> Option<usize> {
+    let norm_root = normalize_link_target(root);
+    let root_comps: Vec<Component<'_>> = norm_root.components().collect();
+    if root_comps.is_empty() || path_comps.len() < root_comps.len() {
+        return None;
+    }
+    let matches = path_comps[..root_comps.len()]
+        .iter()
+        .zip(root_comps.iter())
+        .all(|(p, r)| {
+            #[cfg(windows)]
+            {
+                p.as_os_str().to_string_lossy().to_lowercase()
+                    == r.as_os_str().to_string_lossy().to_lowercase()
+            }
+            #[cfg(not(windows))]
+            {
+                p == r
+            }
+        });
+    matches.then_some(root_comps.len())
 }

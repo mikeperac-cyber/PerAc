@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AssetType, Catalog, IndexTable, PeracError, Profile, Status, Workspace, text};
+use crate::sync::{LAZY_ROUTER_DESCRIPTION, LAZY_ROUTER_SKILL_NAME};
+use crate::{Asset, AssetType, Catalog, IndexTable, PeracError, Profile, Status, Workspace, text};
 
 /// Standing context budget record for a single skill or agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,33 +32,40 @@ pub struct ProfileBudget {
     pub tokens: usize,
 }
 
-/// Measures standing context token cost for every skill and agent in `ws`.
+/// Measures standing context token cost for every skill and agent in `assets`.
 ///
 /// Results are sorted by `tokens` descending, then `path` ascending.
-pub fn measure(ws: &Workspace) -> Vec<BudgetItem> {
-    let table = IndexTable::load(ws).ok();
-    let mut items: Vec<BudgetItem> = Catalog::assets(ws)
-        .into_iter()
+pub fn measure_with_assets(assets: &[Asset], table: Option<&IndexTable>) -> Vec<BudgetItem> {
+    let mut items: Vec<BudgetItem> = assets
+        .iter()
         .filter(|asset| matches!(asset.asset_type, AssetType::Skill | AssetType::Agent))
         .map(|asset| {
             let tokens = text::estimate_tokens(&format!("{}: {}", asset.name, asset.description));
             let status = table
-                .as_ref()
                 .and_then(|t| t.status_for(&asset.path))
                 .unwrap_or(Status::Active);
             BudgetItem {
-                path: asset.path,
+                path: asset.path.clone(),
                 asset_type: asset.asset_type,
-                name: asset.name,
+                name: asset.name.clone(),
                 tokens,
                 status,
-                description: asset.description,
+                description: asset.description.clone(),
             }
         })
         .collect();
 
     items.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.path.cmp(&b.path)));
     items
+}
+
+/// Measures standing context token cost for every skill and agent in `ws`.
+///
+/// Results are sorted by `tokens` descending, then `path` ascending.
+pub fn measure(ws: &Workspace) -> Vec<BudgetItem> {
+    let table = IndexTable::load(ws).ok();
+    let assets = Catalog::assets(ws);
+    measure_with_assets(&assets, table.as_ref())
 }
 
 /// Filters `items` to those selected by `profile_name`, keyed strictly by `(AssetType, name)`.
@@ -93,6 +101,20 @@ pub fn carried(items: &[BudgetItem]) -> Vec<BudgetItem> {
 /// Sums the token cost of `items`.
 pub fn total(items: &[BudgetItem]) -> usize {
     items.iter().map(|item| item.tokens).sum()
+}
+
+/// Estimates carried standing context tokens in Zero-Bloat Lazy Sync Mode:
+/// the `perac-router` stub description (~41 tokens) plus directly synced active agents.
+pub fn lazy_mode_tokens(active_items: &[BudgetItem]) -> usize {
+    let router_tokens = text::estimate_tokens(&format!(
+        "{LAZY_ROUTER_SKILL_NAME}: {LAZY_ROUTER_DESCRIPTION}"
+    ));
+    let agent_tokens: usize = active_items
+        .iter()
+        .filter(|item| item.asset_type == AssetType::Agent && item.status != Status::Deprecated)
+        .map(|item| item.tokens)
+        .sum();
+    router_tokens + agent_tokens
 }
 
 /// Summarizes carried asset counts and token totals across every profile in `ws`.

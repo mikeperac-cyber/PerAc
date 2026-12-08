@@ -7,27 +7,67 @@ descriptions, not the skills. Validate them with `perac route --check` and run t
 
 - Can you look over my branch before I merge it and tell me what is wrong with it -> skills/code-review
 - Go through this pull request and flag any security or correctness problems -> skills/code-review
+- Review my pull request diff for correctness bugs and missing tests before merging -> skills/code-review
 - The checkout test started failing this morning and I do not know why -> skills/debug-reproduce
 - It crashes sometimes but I cannot make it happen every time -> skills/debug-reproduce
+- Reproduce this intermittent crash reliably and isolate the root cause -> skills/debug-reproduce
 - Before I write the handler, decide what the endpoint accepts, returns and how it fails -> skills/design-contract
 - We are adding a shared data format other teams will depend on -> skills/design-contract
+- Define the API request shape, response schema, and error contract before coding -> skills/design-contract
 - I am not sure which of these two designs is better and trying the wrong one is expensive -> skills/experiment-branch
 - Try both implementations side by side in separate worktrees and keep whichever wins -> skills/experiment-branch
+- Compare two competing prototype implementations in separate git worktrees and keep the winner -> skills/experiment-branch
 - We settled on the first idea but it feels weak, what else could we do -> skills/idea-diverge
 - Give me several really different ways to approach this and recommend one -> skills/idea-diverge
+- Brainstorm genuinely different candidate approaches and score their trade-offs -> skills/idea-diverge
 - This change touches a dozen files, lay out the order to do it in -> skills/implementation-plan
 - Write me a step by step plan with the risks before we start building -> skills/implementation-plan
+- Break this multi-file refactor into ordered verifiable steps with stop conditions -> skills/implementation-plan
 - Is there already a skill or agent in the workspace for doing this -> skills/librarian
 - Find the right asset before I improvise this procedure myself -> skills/librarian
+- Search the PerAc workspace catalog for an existing skill or MCP server before writing one -> skills/librarian
 - The report page takes ten seconds to load, find out why -> skills/perf-profile
 - Someone says this rewrite is twice as fast, prove it with measurements -> skills/perf-profile
+- Profile this slow database query to find the bottleneck and measure latency before and after -> skills/perf-profile
 - The request is vague and already assumes we need a new database, what is the real problem -> skills/problem-frame
 - Turn this fuzzy ask into a problem statement with success criteria and non-goals -> skills/problem-frame
+- Turn this vague feature ask into explicit constraints, success criteria, and non-goals -> skills/problem-frame
 - Draft the release notes for everything merged since the last tag -> skills/release-notes
 - Write the changelog for users with breaking changes and upgrade steps -> skills/release-notes
+- Assemble user-facing changelog highlights and upgrade steps from merged commits -> skills/release-notes
 - A reviewer left twenty comments on my pull request, work out which are right -> skills/review-triage
 - Sort through this list of findings, fix the real ones and push back on the rest -> skills/review-triage
+- Verify these pull request review findings and leave a record of which ones we fixed -> skills/review-triage
 - The code works but it is tangled and hard to change, clean it up safely -> skills/simplify
 - Remove the needless complexity here without changing what it does -> skills/simplify
+- Untangle this overly complex module in small steps while proving behaviour stays unchanged -> skills/simplify
 - Design the settings screen with its states and copy before anyone builds it -> skills/ui-design
 - Specify the layout and interactions for the onboarding flow -> skills/ui-design
+- Specify all loading, empty, and error states for this new dashboard component before building -> skills/ui-design
+- Audit our checkout endpoints for SQL injection, SSRF, and missing authorization checks -> skills/security-audit
+- Harden file upload handling against path traversal and secret exposure -> skills/security-audit
+- Trace our API endpoints for SSRF, IDOR authorization gaps, and credential leaks -> skills/security-audit
+- Our CI test suite is flaky and nondeterministic, design a deterministic strategy -> skills/test-architect
+- Which pyramid layers should verify payment invariants with fast assertions -> skills/test-architect
+- Eliminate nondeterministic failures in our integration test suite and lock invariants -> skills/test-architect
+- Write an ADR capturing our Postgres vs SQLite architecture decision and trade-offs -> skills/architecture-adr
+- Document this irreversible technical decision with evaluated alternatives and consequences -> skills/architecture-adr
+- Write a concise architecture decision record explaining why we rejected alternative message brokers -> skills/architecture-adr
+- Plan a zero-downtime database schema migration with backfill and rollback safety -> skills/migration-safe
+- We are changing our persisted storage format using expand-and-contract steps -> skills/migration-safe
+- Roll out a backward-compatible Postgres column split using dual-write and throttled backfill -> skills/migration-safe
+- Yesterday's production outage is mitigated, reconstruct the incident postmortem timeline -> skills/incident-postmortem
+- Separate proximate triggers from systemic causes and define prevention actions after the outage -> skills/incident-postmortem
+- Run a blameless postmortem on yesterday's SEV-1 outage and list verifiable prevention items -> skills/incident-postmortem
+- Scaffold a new skill with eval coverage and measure its token budget -> skills/skill-craft
+- Tune this skill trigger description to disambiguate overlaps and validate route coverage -> skills/skill-craft
+- Retire an unused skill cleanly after checking token budget and route coverage -> skills/skill-craft
+- I just added a new skill, audit it against repo rules and neighbours before it is committed -> agents/asset-auditor
+- Check this changed MCP server and plugin against our repo rules and return a fix list -> agents/asset-auditor
+- Audit my newly added skill against workspace conventions and check for description overlap -> agents/asset-auditor
+- Delegate an independent adversarial inspection of auth gates and sandbox confinement -> agents/security-reviewer
+- Hand off a read-only security reviewer check of outbound requests and shell execution -> agents/security-reviewer
+- Delegate an adversarial read-only security inspection of path confinement and subprocess calls -> agents/security-reviewer
+- Delegate workspace health diagnostics and dry-run evolve tuning to an evolution coach -> agents/evolution-coach
+- Run guide, budget, and route commands via an advisor to recommend verified workspace improvements -> agents/evolution-coach
+- Run PerAc health diagnostics and dry-run evolve proposals via the coaching agent -> agents/evolution-coach

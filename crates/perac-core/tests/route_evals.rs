@@ -136,12 +136,16 @@ fn route_runs_offline_and_via_provider_and_computes_confusion_pairs() {
         "unexpected route problems: {:?}",
         suite.problems
     );
-    assert_eq!(suite.cases.len(), 26);
+    assert_eq!(suite.cases.len(), 66);
 
     let lexical = route::run_lexical(&ws, &suite);
-    assert_eq!(lexical.total, 26);
-    assert_eq!(lexical.results.len(), 26);
-    assert!(lexical.accuracy > 0.0, "expected positive lexical accuracy");
+    assert_eq!(lexical.total, 66);
+    assert_eq!(lexical.results.len(), 66);
+    assert!(
+        lexical.accuracy >= 0.85,
+        "expected lexical accuracy >= 0.85, got {}",
+        lexical.accuracy
+    );
 
     let mut scripted_answers: Vec<String> = suite
         .cases
@@ -161,9 +165,9 @@ fn route_runs_offline_and_via_provider_and_computes_confusion_pairs() {
 
     let model_report = route::run_model(&ws, &suite, &provider, "qwen2.5:7b", 60)
         .expect("run_model should succeed");
-    assert_eq!(model_report.total, 26);
-    assert_eq!(model_report.right, 25);
-    assert!((model_report.accuracy - (25.0 / 26.0)).abs() < 1e-12);
+    assert_eq!(model_report.total, 66);
+    assert_eq!(model_report.right, 65);
+    assert!((model_report.accuracy - (65.0 / 66.0)).abs() < 1e-12);
     assert!(!model_report.results[0].ok);
     assert_eq!(
         model_report.results[0].chosen.as_deref(),
@@ -361,7 +365,7 @@ fn eval_run_and_judge_writes_result_file_and_supports_human_override() {
     );
     assert_eq!(fm.get("recorded").map(String::as_str), Some("2026-12-07"));
     assert_eq!(fm.get("model").map(String::as_str), Some("llama3.2:latest"));
-    assert_eq!(fm.get("harness").map(String::as_str), Some("ollama"));
+    assert_eq!(fm.get("harness").map(String::as_str), Some("stub"));
     assert_eq!(fm.get("judge").map(String::as_str), Some("qwen2.5:14b"));
     assert_eq!(fm.get("verdict").map(String::as_str), Some("keep"));
 
@@ -455,7 +459,7 @@ fn eval_supports_agent_assets_and_reports_invalid_tasks() {
     assert_eq!(set.tasks.len(), 2);
     assert_eq!(set.problems.len(), 3, "problems: {:?}", set.problems);
 
-    let provider = StubProvider::new(|req| {
+    let mut provider = StubProvider::new(|req| {
         if req.json_mode {
             Ok(r#"{"criteria":[{"criterion":"Flags missing failure mode.","baseline":"fail","with_asset":"pass","note":"caught timeout"}],"verdict":"keep","summary":"Agent improved coverage."}"#.to_string())
         } else if let Some(sys) = &req.system {
@@ -465,6 +469,7 @@ fn eval_supports_agent_assets_and_reports_invalid_tasks() {
             Ok("Fine.".to_string())
         }
     });
+    provider.name = "openai-compat".to_string();
 
     let res = evals::run_and_judge(
         &ws,
@@ -482,10 +487,15 @@ fn eval_supports_agent_assets_and_reports_invalid_tasks() {
     assert_eq!(res.asset, "agents/critic");
     assert_eq!(res.judge_model, "llama3.2");
     assert_eq!(res.judge.verdict, EvalVerdict::Keep);
-    assert!(
-        ws.confine("evals/results/critic-audit-2026-12-07.md")
-            .unwrap()
-            .is_file()
+    let critic_result_abs = ws
+        .confine("evals/results/critic-audit-2026-12-07.md")
+        .unwrap();
+    assert!(critic_result_abs.is_file());
+    let critic_fm = parse_frontmatter(&fs::read_to_string(&critic_result_abs).unwrap())
+        .expect("critic result frontmatter");
+    assert_eq!(
+        critic_fm.get("harness").map(String::as_str),
+        Some("openai-compat")
     );
     assert!(
         evals::run_and_judge(

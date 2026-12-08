@@ -27,7 +27,7 @@ fn run_session(ws: &Workspace, requests: &[String]) -> Vec<Value> {
 }
 
 #[test]
-fn mcp_handshake_lists_five_readonly_tools_and_enforces_path_confinement() {
+fn mcp_handshake_lists_nine_readonly_tools_and_enforces_path_confinement() {
     let ws = starter_workspace();
     let requests = vec![
         json!({
@@ -102,11 +102,21 @@ fn mcp_handshake_lists_five_readonly_tools_and_enforces_path_confinement() {
             }
         })
         .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "audit_workspace",
+                "arguments": {}
+            }
+        })
+        .to_string(),
     ];
 
     let responses = run_session(&ws, &requests);
-    // `notifications/initialized` must emit no response, so 8 lines -> 7 responses.
-    assert_eq!(responses.len(), 7);
+    // `notifications/initialized` must emit no response, so 9 lines -> 8 responses.
+    assert_eq!(responses.len(), 8);
 
     // 1. initialize
     assert_eq!(responses[0]["id"], json!(1));
@@ -121,13 +131,17 @@ fn mcp_handshake_lists_five_readonly_tools_and_enforces_path_confinement() {
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools should be an array");
-    assert_eq!(tools.len(), 5);
+    assert_eq!(tools.len(), 9);
     let expected_names = [
         "find_asset",
         "read_asset",
         "asset_budget",
         "asset_changelog",
         "check_workspace",
+        "audit_workspace",
+        "guide_workspace",
+        "recommend_workflow",
+        "resolve_skill",
     ];
     for expected in expected_names {
         let tool = tools
@@ -194,6 +208,17 @@ fn mcp_handshake_lists_five_readonly_tools_and_enforces_path_confinement() {
     assert!(err_text.starts_with("error:"));
     assert!(!err_text.contains("[package]"));
     assert!(!err_text.contains("[workspace]"));
+
+    // 8. audit_workspace on starter
+    assert_eq!(responses[7]["id"], json!(8));
+    assert_ne!(responses[7]["result"]["isError"], json!(true));
+    let audit_text = responses[7]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("audit_workspace text");
+    let audit_json: Value = serde_json::from_str(audit_text).expect("audit_workspace JSON");
+    assert!(audit_json["trust_score"].as_u64().unwrap_or(0) >= 90);
+    assert_eq!(audit_json["grade"], json!("A"));
+    assert!(audit_json["findings"].is_array());
 }
 
 #[test]
@@ -398,4 +423,347 @@ fn mcp_enforces_asset_dir_boundary_unknown_profile_and_git_changelog() {
             assert!(!commits[0]["date"].as_str().unwrap().is_empty());
         }
     }
+}
+
+#[test]
+fn mcp_guide_workspace_and_recommend_workflow_return_guidance_and_validate_args() {
+    let ws = starter_workspace();
+    let requests = vec![
+        json!({
+            "jsonrpc": "2.0",
+            "id": 100,
+            "method": "tools/call",
+            "params": {
+                "name": "guide_workspace",
+                "arguments": {}
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "tools/call",
+            "params": {
+                "name": "guide_workspace",
+                "arguments": {
+                    "budgetLimit": 100,
+                    "includeUsage": false,
+                    "staleDays": 30
+                }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 102,
+            "method": "tools/call",
+            "params": {
+                "name": "guide_workspace",
+                "arguments": { "budgetLimit": 0 }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 103,
+            "method": "tools/call",
+            "params": {
+                "name": "recommend_workflow",
+                "arguments": {
+                    "task": "review a diff and write release notes",
+                    "limit": 5
+                }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 104,
+            "method": "tools/call",
+            "params": {
+                "name": "recommend_workflow",
+                "arguments": {
+                    "task": "review a diff",
+                    "limit": 99
+                }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 105,
+            "method": "tools/call",
+            "params": {
+                "name": "recommend_workflow",
+                "arguments": {
+                    "task": "   "
+                }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 106,
+            "method": "tools/call",
+            "params": {
+                "name": "recommend_workflow",
+                "arguments": {
+                    "task": "review a diff",
+                    "limit": 0
+                }
+            }
+        })
+        .to_string(),
+    ];
+
+    let responses = run_session(&ws, &requests);
+    assert_eq!(responses.len(), 7);
+
+    // 1. guide_workspace default args
+    assert_eq!(responses[0]["id"], json!(100));
+    assert_ne!(responses[0]["result"]["isError"], json!(true));
+    let guide_text = responses[0]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("guide_workspace text");
+    let guide_json: Value = serde_json::from_str(guide_text).expect("guide_workspace JSON");
+    assert!(guide_json["health_score"].as_u64().unwrap_or(999) <= 100);
+    assert!(!guide_json["grade"].as_str().unwrap_or("").trim().is_empty());
+    assert_eq!(
+        guide_json["pillars"].as_array().map(Vec::len),
+        Some(6),
+        "expected 6 health pillars"
+    );
+    assert!(guide_json["actions"].is_array());
+    assert!(guide_json["active_assets"].as_u64().unwrap_or(0) > 0);
+    assert!(guide_json["total_tokens"].as_u64().unwrap_or(0) > 0);
+
+    // 2. guide_workspace with tight budgetLimit triggers budget action
+    assert_eq!(responses[1]["id"], json!(101));
+    assert_ne!(responses[1]["result"]["isError"], json!(true));
+    let tight_text = responses[1]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("guide_workspace tight budget text");
+    let tight_json: Value = serde_json::from_str(tight_text).unwrap();
+    let has_budget_action = tight_json["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|a| a["id"] == json!("tune-description:budget"));
+    assert!(has_budget_action, "expected tune-description:budget action");
+
+    // 3. guide_workspace rejects non-positive budgetLimit
+    assert_eq!(responses[2]["id"], json!(102));
+    assert_eq!(responses[2]["result"]["isError"], json!(true));
+
+    // 4. recommend_workflow returns ranked recommendations and workflow chain
+    assert_eq!(responses[3]["id"], json!(103));
+    assert_ne!(responses[3]["result"]["isError"], json!(true));
+    let rec_text = responses[3]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("recommend_workflow text");
+    let rec_json: Value = serde_json::from_str(rec_text).expect("recommend_workflow JSON");
+    assert_eq!(
+        rec_json["task"],
+        json!("review a diff and write release notes")
+    );
+    let recs = rec_json["recommendations"]
+        .as_array()
+        .expect("recommendations array");
+    assert!(!recs.is_empty());
+    assert!(recs.len() <= 5);
+    assert!(rec_json["recommended_plugins"].is_array());
+    let workflow = rec_json["workflow"].as_array().expect("workflow array");
+    assert!(
+        workflow.len() >= 2,
+        "expected multi-step workflow for review + release notes"
+    );
+
+    // 5. recommend_workflow clamps limit > 20 to 20
+    assert_eq!(responses[4]["id"], json!(104));
+    assert_ne!(responses[4]["result"]["isError"], json!(true));
+    let clamped_text = responses[4]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    let clamped_json: Value = serde_json::from_str(clamped_text).unwrap();
+    assert!(clamped_json["recommendations"].as_array().unwrap().len() <= 20);
+
+    // 6. recommend_workflow rejects empty/whitespace task
+    assert_eq!(responses[5]["id"], json!(105));
+    assert_eq!(responses[5]["result"]["isError"], json!(true));
+    assert!(
+        responses[5]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("task must not be empty")
+    );
+
+    // 7. recommend_workflow rejects limit < 1
+    assert_eq!(responses[6]["id"], json!(106));
+    assert_eq!(responses[6]["result"]["isError"], json!(true));
+}
+
+#[test]
+fn mcp_resolve_skill_returns_ranked_skill_body_and_workflow() {
+    let ws = starter_workspace();
+    let requests = vec![
+        json!({
+            "jsonrpc": "2.0",
+            "id": 200,
+            "method": "tools/list"
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 201,
+            "method": "tools/call",
+            "params": {
+                "name": "resolve_skill",
+                "arguments": {
+                    "query": "security audit auth tokens",
+                    "include_body": true
+                }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 202,
+            "method": "tools/call",
+            "params": {
+                "name": "resolve_skill",
+                "arguments": {
+                    "query": "review a diff and write release notes",
+                    "limit": 2,
+                    "include_body": false
+                }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 203,
+            "method": "tools/call",
+            "params": {
+                "name": "resolve_skill",
+                "arguments": {
+                    "query": "   "
+                }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 204,
+            "method": "tools/call",
+            "params": {
+                "name": "resolve_skill",
+                "arguments": {
+                    "query": "review a diff",
+                    "limit": 0
+                }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 205,
+            "method": "tools/call",
+            "params": {
+                "name": "resolve_skill",
+                "arguments": {
+                    "query": "review a diff",
+                    "include_body": "yes"
+                }
+            }
+        })
+        .to_string(),
+    ];
+
+    let responses = run_session(&ws, &requests);
+    assert_eq!(responses.len(), 6);
+
+    // 1. tools/list reports 9 tools including resolve_skill
+    let tools = responses[0]["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 9);
+    assert!(tools.iter().any(|t| t["name"] == json!("resolve_skill")));
+
+    // 2. resolve_skill returns ranked matches with body when include_body is true
+    assert_eq!(responses[1]["id"], json!(201));
+    assert_ne!(responses[1]["result"]["isError"], json!(true));
+    let res1_text = responses[1]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    let res1: Value = serde_json::from_str(res1_text).unwrap();
+    assert_eq!(res1["query"], json!("security audit auth tokens"));
+    let matches1 = res1["matches"].as_array().unwrap();
+    assert!(!matches1.is_empty());
+    assert!(matches1.len() <= 3);
+    assert_eq!(matches1[0]["name"], json!("security-audit"));
+    assert_eq!(matches1[0]["path"], json!("skills/security-audit"));
+    assert_eq!(matches1[0]["type"], json!("skill"));
+    assert!(matches1[0]["confidence"].as_f64().unwrap_or(0.0) > 0.0);
+    assert!(!matches1[0]["matched_terms"].as_array().unwrap().is_empty());
+    let body = matches1[0]["body"].as_str().expect("body must be included");
+    assert!(body.contains("name: security-audit"));
+    assert!(res1["workflow"].is_array());
+
+    // 3. include_body: false omits body and respects limit: 2, returns workflow
+    assert_eq!(responses[2]["id"], json!(202));
+    assert_ne!(responses[2]["result"]["isError"], json!(true));
+    let res2: Value = serde_json::from_str(
+        responses[2]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let matches2 = res2["matches"].as_array().unwrap();
+    assert!(!matches2.is_empty());
+    assert!(matches2.len() <= 2);
+    assert!(matches2[0].get("body").is_none());
+    assert!(res2["workflow"].as_array().unwrap().len() >= 2);
+
+    // 4-6. Validation errors
+    assert_eq!(responses[3]["result"]["isError"], json!(true));
+    assert_eq!(responses[4]["result"]["isError"], json!(true));
+    assert_eq!(responses[5]["result"]["isError"], json!(true));
+
+    // 7. resolve_skill also returns agent bodies on demand
+    let agent_res = run_session(
+        &ws,
+        &[json!({
+            "jsonrpc": "2.0",
+            "id": 206,
+            "method": "tools/call",
+            "params": {
+                "name": "resolve_skill",
+                "arguments": {
+                    "query": "security reviewer adversarial inspection",
+                    "limit": 3,
+                    "include_body": true
+                }
+            }
+        })
+        .to_string()],
+    );
+    assert_eq!(agent_res.len(), 1);
+    assert_ne!(agent_res[0]["result"]["isError"], json!(true));
+    let agent_json: Value = serde_json::from_str(
+        agent_res[0]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let agent_match = agent_json["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == json!("security-reviewer"))
+        .expect("security-reviewer agent should be matched");
+    assert_eq!(agent_match["type"], json!("agent"));
+    assert!(
+        agent_match["body"]
+            .as_str()
+            .unwrap_or("")
+            .contains("name: security-reviewer")
+    );
 }

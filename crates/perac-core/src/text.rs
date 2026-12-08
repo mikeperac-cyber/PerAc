@@ -19,6 +19,45 @@ fn is_stop_word(word: &str) -> bool {
     STOP_WORDS.binary_search(&word).is_ok()
 }
 
+/// Normalizes a single lowercase alphanumeric slice using the same rules as [`token_set`].
+pub(crate) fn normalize_token(raw: &str) -> Option<&str> {
+    if raw.chars().count() < 3 {
+        return None;
+    }
+    let folded = if raw.chars().count() > 4
+        && raw.ends_with('s')
+        && !raw.ends_with("ss")
+        && !raw.ends_with("us")
+        && !raw.ends_with("is")
+    {
+        &raw[..raw.len() - 1]
+    } else {
+        raw
+    };
+    if folded.chars().count() < 3 || is_stop_word(raw) || is_stop_word(folded) {
+        return None;
+    }
+    Some(folded)
+}
+
+/// Tokenizes `input` into normalized lowercase words in order of first appearance.
+pub(crate) fn ordered_tokens(input: &str) -> Vec<String> {
+    let lower = input.to_lowercase();
+    let mut seen = BTreeSet::new();
+    let mut ordered = Vec::new();
+
+    for raw in lower.split(|c: char| !c.is_alphanumeric()) {
+        let Some(folded) = normalize_token(raw) else {
+            continue;
+        };
+        if seen.insert(folded.to_string()) {
+            ordered.push(folded.to_string());
+        }
+    }
+
+    ordered
+}
+
 /// Tokenizes `input` into a normalized set of meaningful lowercase words.
 ///
 /// Drops tokens shorter than 3 characters, removes common English stop words,
@@ -29,23 +68,9 @@ pub fn token_set(input: &str) -> BTreeSet<String> {
     let mut set = BTreeSet::new();
 
     for raw in lower.split(|c: char| !c.is_alphanumeric()) {
-        if raw.chars().count() < 3 {
-            continue;
+        if let Some(folded) = normalize_token(raw) {
+            set.insert(folded.to_string());
         }
-        let folded = if raw.chars().count() > 4
-            && raw.ends_with('s')
-            && !raw.ends_with("ss")
-            && !raw.ends_with("us")
-            && !raw.ends_with("is")
-        {
-            &raw[..raw.len() - 1]
-        } else {
-            raw
-        };
-        if folded.chars().count() < 3 || is_stop_word(raw) || is_stop_word(folded) {
-            continue;
-        }
-        set.insert(folded.to_string());
     }
 
     set

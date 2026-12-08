@@ -8,8 +8,10 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    AssetType, BudgetItem, Catalog, Collision, IndexTable, PeracError, Status, Workspace, budget,
-    checks, text,
+    AssetType, BudgetItem, Catalog, Collision, IndexTable, PeracError, Status, Workspace, audit,
+    budget, checks,
+    guide::{self, GuideOptions},
+    text,
 };
 
 /// MCP protocol version advertised during `initialize`.
@@ -18,6 +20,11 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 const ASSET_DIRS: &[&str] = &["skills", "agents", "mcp", "plugins"];
 const DEFAULT_FIND_LIMIT: usize = 5;
 const MAX_FIND_LIMIT: usize = 50;
+const DEFAULT_RECOMMEND_LIMIT: usize = 5;
+const MAX_RECOMMEND_LIMIT: usize = 20;
+const DEFAULT_RESOLVE_LIMIT: usize = 3;
+const MAX_RESOLVE_LIMIT: usize = 10;
+const DEFAULT_STALE_DAYS: u64 = 90;
 const DEFAULT_THRESHOLD: f64 = 0.5;
 const DEFAULT_CHANGELOG_LIMIT: usize = 10;
 const MAX_CHANGELOG_LIMIT: usize = 100;
@@ -49,10 +56,31 @@ struct CommitEntry {
     subject: String,
 }
 
+#[derive(Debug, Serialize)]
+struct ResolvedSkillMatch {
+    path: String,
+    #[serde(rename = "type")]
+    asset_type: AssetType,
+    name: String,
+    description: String,
+    confidence: f64,
+    matched_terms: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct ResolveSkillResponse {
+    query: String,
+    matches: Vec<ResolvedSkillMatch>,
+    workflow: Vec<crate::WorkflowStep>,
+    ambiguity_warning: Option<String>,
+}
+
 /// Serves newline-delimited JSON-RPC 2.0 MCP requests over `reader` and `writer` until EOF.
 ///
-/// Only the 5 read-only PerAc catalogue tools are exposed. Every response line is flushed
-/// immediately so live stdio clients never deadlock.
+/// Only the 9 read-only PerAc catalogue, audit, resolution, and guidance tools are exposed. Every
+/// response line is flushed immediately so live stdio clients never deadlock.
 pub fn serve_stdio<R: BufRead, W: Write>(
     ws: &Workspace,
     mut reader: R,
@@ -165,6 +193,10 @@ fn handle_tools_call(ws: &Workspace, req_id: Value, params: Option<&Value>) -> V
         "asset_budget" => call_asset_budget(ws, args),
         "asset_changelog" => call_asset_changelog(ws, args),
         "check_workspace" => call_check_workspace(ws),
+        "audit_workspace" => call_audit_workspace(ws),
+        "guide_workspace" => call_guide_workspace(ws, args),
+        "recommend_workflow" => call_recommend_workflow(ws, args),
+        "resolve_skill" => call_resolve_skill(ws, args),
         _ => tool_raw_error(format!("unknown tool: {name}")),
     };
     ok_response(req_id, result)
@@ -273,14 +305,17 @@ fn resolve_readable_asset_path(
                 }
             }
             "mcp" => {
+                let mcp_json = format!("mcp/{}/mcp.json", parts[1]);
                 let pkg = format!("mcp/{}/package.json", parts[1]);
                 let cargo = format!("mcp/{}/Cargo.toml", parts[1]);
-                if ws.confine(&pkg).is_ok_and(|p| p.is_file()) {
+                if ws.confine(&mcp_json).is_ok_and(|p| p.is_file()) {
+                    mcp_json
+                } else if ws.confine(&pkg).is_ok_and(|p| p.is_file()) {
                     pkg
                 } else if ws.confine(&cargo).is_ok_and(|p| p.is_file()) {
                     cargo
                 } else {
-                    pkg
+                    mcp_json
                 }
             }
             "plugins" => format!("plugins/{}/plugin.json", parts[1]),
@@ -518,6 +553,156 @@ fn call_check_workspace(ws: &Workspace) -> Value {
     }
 }
 
+fn call_audit_workspace(ws: &Workspace) -> Value {
+    let report = match audit::scan_workspace(ws) {
+        Ok(report) => report,
+        Err(err) => return tool_error(err),
+    };
+    match serde_json::to_string_pretty(&report) {
+        Ok(body) => tool_ok(body),
+        Err(err) => tool_error(err),
+    }
+}
+
+fn call_guide_workspace(ws: &Workspace, args: &Map<String, Value>) -> Value {
+    let budget_limit = match args.get("budgetLimit") {
+        None | Some(Value::Null) => None,
+        Some(val) => {
+            let Some(raw_u64) = val.as_u64() else {
+                return tool_error("budgetLimit must be a positive integer");
+            };
+            let Ok(parsed) = usize::try_from(raw_u64) else {
+                return tool_error("budgetLimit is too large");
+            };
+            if parsed == 0 {
+                return tool_error("budgetLimit must be greater than 0");
+            }
+            Some(parsed)
+        }
+    };
+
+    let include_usage = match args.get("includeUsage") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return tool_error("includeUsage must be a boolean"),
+    };
+
+    let stale_days = match args.get("staleDays") {
+        None | Some(Value::Null) => DEFAULT_STALE_DAYS,
+        Some(val) => match val.as_u64() {
+            Some(days) => days,
+            None => return tool_error("staleDays must be a non-negative integer"),
+        },
+    };
+
+    let report = match guide::diagnose(
+        ws,
+        &GuideOptions {
+            budget_limit,
+            stale_days,
+            include_usage,
+            ..Default::default()
+        },
+    ) {
+        Ok(report) => report,
+        Err(err) => return tool_error(err),
+    };
+
+    match serde_json::to_string_pretty(&report) {
+        Ok(body) => tool_ok(body),
+        Err(err) => tool_error(err),
+    }
+}
+
+fn call_recommend_workflow(ws: &Workspace, args: &Map<String, Value>) -> Value {
+    let Some(task) = args.get("task").and_then(Value::as_str) else {
+        return tool_error("task is required and must be a string");
+    };
+    if task.trim().is_empty() {
+        return tool_error("task must not be empty");
+    }
+
+    let limit = match parse_optional_limit(
+        args.get("limit"),
+        DEFAULT_RECOMMEND_LIMIT,
+        MAX_RECOMMEND_LIMIT,
+    ) {
+        Ok(limit) => limit,
+        Err(msg) => return tool_error(msg),
+    };
+
+    let guidance = guide::recommend_for_task(ws, task, limit);
+    match serde_json::to_string_pretty(&guidance) {
+        Ok(body) => tool_ok(body),
+        Err(err) => tool_error(err),
+    }
+}
+
+fn call_resolve_skill(ws: &Workspace, args: &Map<String, Value>) -> Value {
+    let Some(query) = args.get("query").and_then(Value::as_str) else {
+        return tool_error("query is required and must be a string");
+    };
+    if query.trim().is_empty() {
+        return tool_error("query must not be empty");
+    }
+
+    let limit =
+        match parse_optional_limit(args.get("limit"), DEFAULT_RESOLVE_LIMIT, MAX_RESOLVE_LIMIT) {
+            Ok(limit) => limit,
+            Err(msg) => return tool_error(msg),
+        };
+
+    let include_body = match args.get("include_body") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return tool_error("include_body must be a boolean"),
+    };
+
+    let guidance = guide::recommend_for_task(ws, query, limit);
+    let mut matches = Vec::with_capacity(guidance.recommendations.len());
+
+    for rec in guidance.recommendations {
+        let body = if include_body {
+            let entry_rel = Catalog::entry_of(rec.asset_type, &rec.name);
+            let confined = match ws.confine(&entry_rel) {
+                Ok(path) => path,
+                Err(err) => return tool_error(err),
+            };
+            if let Err(msg) = ensure_canonical_in_asset_dir(ws, &confined, &rec.path) {
+                return tool_error(msg);
+            }
+            match fs::read_to_string(&confined) {
+                Ok(content) => Some(content),
+                Err(err) => return tool_error(format!("failed to read {}: {err}", rec.path)),
+            }
+        } else {
+            None
+        };
+
+        matches.push(ResolvedSkillMatch {
+            path: rec.path,
+            asset_type: rec.asset_type,
+            name: rec.name,
+            description: rec.description,
+            confidence: rec.confidence,
+            matched_terms: rec.matched_terms,
+            body,
+        });
+    }
+
+    let response = ResolveSkillResponse {
+        query: guidance.task,
+        matches,
+        workflow: guidance.workflow,
+        ambiguity_warning: guidance.ambiguity_warning,
+    };
+
+    match serde_json::to_string_pretty(&response) {
+        Ok(body) => tool_ok(body),
+        Err(err) => tool_error(err),
+    }
+}
+
 fn parse_optional_limit(val: Option<&Value>, default: usize, max: usize) -> Result<usize, String> {
     let Some(raw) = val else {
         return Ok(default);
@@ -526,12 +711,16 @@ fn parse_optional_limit(val: Option<&Value>, default: usize, max: usize) -> Resu
         return Ok(default);
     }
     let Some(n) = raw.as_i64() else {
+        if raw.as_u64().is_some() {
+            return Ok(max);
+        }
         return Err("limit must be a positive integer".to_string());
     };
     if n < 1 {
         return Err("limit must be at least 1".to_string());
     }
-    Ok((n as usize).min(max))
+    let parsed = usize::try_from(n).unwrap_or(max);
+    Ok(parsed.clamp(1, max))
 }
 
 fn tool_definitions() -> Value {
@@ -625,6 +814,90 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {},
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "audit_workspace",
+            "description": "Run the static zero-LLM security auditor across skills, agents, plugins, MCP manifests, and scripts, returning Trust Score, grade, and findings as JSON.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "guide_workspace",
+            "description": "Compute the 0-100 workspace health score across Hygiene, Wiring, Budget & Routing, Security, Eval Proof, and Utilization, plus prioritized next actions.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "budgetLimit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional standing description token budget limit (must be > 0)."
+                    },
+                    "includeUsage": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Whether to scan local harness transcripts for Utilization scoring (default false)."
+                    },
+                    "staleDays": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "default": DEFAULT_STALE_DAYS,
+                        "description": "Inactivity window in days when includeUsage is true (default 90)."
+                    }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "recommend_workflow",
+            "description": "Recommend ranked active skills and agents, matching plugin bundles, ambiguity warnings, and a multi-phase workflow for a task.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task": {
+                        "type": "string",
+                        "description": "Natural-language task prompt to match against the workspace catalogue."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_RECOMMEND_LIMIT,
+                        "default": DEFAULT_RECOMMEND_LIMIT,
+                        "description": "Maximum number of recommendations to return (1-20, default 5)."
+                    }
+                },
+                "required": ["task"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "resolve_skill",
+            "description": "Resolve the highest-matching active skills and agents for a task query and return their full confined markdown bodies and recommended workflow on demand.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Natural-language task or capability query to resolve matching skills or agents."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_RESOLVE_LIMIT,
+                        "default": DEFAULT_RESOLVE_LIMIT,
+                        "description": "Maximum number of matches to return (1-10, default 3)."
+                    },
+                    "include_body": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Whether to include the full markdown body of each matched skill or agent (default true)."
+                    }
+                },
+                "required": ["query"],
                 "additionalProperties": false
             }
         }

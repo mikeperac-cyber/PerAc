@@ -7,6 +7,10 @@ edition = "2024"
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
 [dependencies]
 dirs = "6"
 notify = "8"
