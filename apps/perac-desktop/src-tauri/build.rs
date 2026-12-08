@@ -21,5 +21,6 @@ fn main() {
         .expect("write placeholder dist/index.html");
     }
 
+    println!("cargo:rerun-if-changed={}", dist_dir.display());
     tauri_build::build();
 }
